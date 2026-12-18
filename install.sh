@@ -12,7 +12,7 @@ set -e
 
 # agent.sh 的 SHA256：agent.sh 每次修改后用 sh tools/pin_agent.sh hash 更新
 REPO="Ronin52658/vps-traffic"
-AGENT_SHA256="c8742a758aa44392265a499a4c75a56676a5708b7ebef435366cfb9889f71a1d"
+AGENT_SHA256="650203e359d4c752342b6a070d3086fd54e77ed2085eba4a295c296d44123694"
 
 SERVER="" TOKEN="" IFACE="auto" INTERVAL=3 UNINSTALL=0 REF="" AGENT_FILE="" MIRROR="" UPGRADE=0
 while [ $# -gt 0 ]; do

@@ -2,7 +2,7 @@
 # VPS 流量监控 Agent：每 INTERVAL 秒读取网卡计数和系统状态，推送到面板
 # 只读取 /proc、df 等本机信息；不监听端口，也不执行面板下发的任何命令。
 # 延迟监测：面板只下发“探测目标”（类型、IP/域名、端口、间隔），Agent 严格校验后自己用 ping 或 TCP 连接测量
-# 依赖：sh、awk、df、curl 或 wget（Debian 默认即有）；ICMP 测试需要 ping，TCP 测试需要 curl
+# 依赖：sh、awk、df、od、curl 或 wget（Debian 默认即有）；ICMP 测试需要 ping，TCP 测试需要 curl
 # 以 systemd 的临时普通用户运行：配置由 systemd 以 root 读取后通过环境变量传入，
 # 状态目录由 systemd 的 StateDirectory 提供（$STATE_DIRECTORY）
 # 固定用 C 语言环境：德语、法语等环境下 awk 会把小数点输出成逗号（12,5），JSON 就坏了
@@ -84,6 +84,81 @@ read_cpu() { awk '/^cpu /{t=0; for(i=2;i<=9;i++) t+=$i; printf "%.0f %.0f", t, $
 
 clean() { printf '%s' "$1" | tr -d '"\\' | tr -d '\000-\037' | cut -c1-120; }
 
+# 从内核挂载表取设备号和挂载点。优先根目录；bind、Btrfs 子卷等共享容量只算一次。
+# 不读挂载参数，也不上传网络共享的远端地址。
+mount_list() {
+  awk '
+    function choose(i,    key, name) {
+      key = dev[i]
+      if (fs[i]=="btrfs" && src[i] ~ /^\/dev\//) key = src[i]
+      if (fs[i]=="zfs") { key = src[i]; sub(/\/.*/, "", key); key = "zfs:" key }
+      if (seen[key]++ || paths[pt[i]]++ || count>=32) return
+      name = (!net[i] && src[i] ~ /^\/dev\/[a-zA-Z0-9_+.:\/-]+$/ && length(src[i])<=96) ? src[i] : "-"
+      print dev[i], fs[i], name, net[i], pt[i]
+      count++
+    }
+    $3 ~ /^[0-9]+:[0-9]+$/ && $5 ~ /^\// {
+      for (j=7; j<=NF && $j!="-"; j++);
+      if (j+2>NF) next
+      f=$(j+1); source=$(j+2); path=$5
+      if (f !~ /^[a-zA-Z0-9._+-]+$/ || length(f)>32 || length(path)>192 || path ~ /\\01[12]/) next
+      remote=(f ~ /^(nfs[0-9]*|cifs|smb3|ceph|9p|virtiofs|davfs|fuse\.(sshfs|rclone|davfs|s3fs|glusterfs))$/)
+      if (path!="/") {
+        if (path ~ /^\/(proc|sys|dev)(\/|$)/ || path ~ /^\/var\/lib\/(docker|containers|kubelet|containerd)(\/|$)/) next
+        if (source ~ /^\/dev\/(loop|ram|zram|sr)[0-9]/ || f ~ /^(overlay|tmpfs|devtmpfs|squashfs|iso9660|autofs|ramfs)$/) next
+        if ($4!="/" && f!="btrfs" && !remote) next
+        if (!remote && source !~ /^\/dev\// && f !~ /^(ext[234]|xfs|btrfs|zfs|f2fs|vfat|exfat|ntfs3?|fuseblk|bcachefs)$/) next
+      }
+      ++n; dev[n]=$3; fs[n]=f; src[n]=source; pt[n]=path; net[n]=remote+0
+      if (path=="/") root=n
+    }
+    END {
+      if (root) choose(root)
+      for (i=1;i<=n;i++) if (i!=root && !net[i]) choose(i)
+      for (i=1;i<=n;i++) if (i!=root && net[i]) choose(i)
+    }' "$1"
+}
+
+mount_usage() {
+  # df 的设备名和挂载点可能带空格，按容量列识别；刚卸载的路径不可落到父盘。
+  if command -v timeout >/dev/null 2>&1; then
+    timeout -k 1 3 df -kP "$1" 2>/dev/null
+  elif [ "$2" = 0 ]; then
+    df -kP "$1" 2>/dev/null
+  fi | MOUNT="$1" awk 'NR>1 {
+    path=ENVIRON["MOUNT"]
+    pos=length($0)-length(path)
+    if (pos<1 || substr($0,pos+1)!=path || substr($0,pos,1)!~/[ \t]/) next
+    $0=substr($0,1,pos)
+    if (NF<5 || $NF!~/^[0-9]+%$/) next
+    total=$(NF-3); used=$(NF-2); avail=$(NF-1)
+    if (total~/^[0-9]+$/ && total>0 && used~/^[0-9]+$/ && avail~/^-?[0-9]+$/) {
+      printf "%.0f,%.0f,%.0f", total*1024, used*1024, (avail>0 ? avail*1024 : 0)
+      exit
+    }
+  }'
+}
+
+mount_json() {
+  mount_list "$1" | while read -r dev fs device remote encoded; do
+    # mountinfo 用八进制表示空格和反斜线。用十六进制传递路径，避免引号或非 UTF-8 文件名破坏整次上报。
+    path=$(printf '%s\n' "$encoded" | awk '{gsub(/\\040/," "); gsub(/\\134/,sprintf("%c",92)); print}')
+    hex=$(printf '%s' "$path" | od -An -v -tx1 | tr -d ' \n')
+    [ -n "$hex" ] || continue
+    usage=$(mount_usage "$path" "$remote")
+    printf '["%s","%s","%s","%s",%s,%s]\n' "$dev" "$fs" "$device" "$hex" "$remote" "${usage:-null,null,null}"
+  done | awk 'BEGIN{printf "["} {printf "%s%s",(NR>1?",":""),$0} END{print "]"}'
+}
+
+# 独立刷新，失联的网络盘不能阻塞流量上报；写完再替换，避免主循环读到半条 JSON。
+mount_loop() {
+  while :; do
+    snapshot=$(mount_json /proc/self/mountinfo)
+    printf '%s %s\n' "$(date +%s)" "$snapshot" > "$MOUNT_CACHE.tmp" && mv "$MOUNT_CACHE.tmp" "$MOUNT_CACHE"
+    sleep 30
+  done
+}
+
 # 动态指标：CPU、负载、内存、Swap、硬盘、连接数、进程数、运行时间
 # 结果写进变量 sys，必须在当前 shell 里调用（不能用 $(...)）：CPU 使用率要和上一次的计数比较，
 # 上一次的计数存在 cpu_t/cpu_i 里，放进子 shell 就丢了，CPU 会一直是 0
@@ -104,14 +179,22 @@ build_sys() {
     END{if(a=="")a=f+b+c; printf "%.0f,%.0f,%.0f,%.0f", t*1024, (t-a)*1024, st*1024, (st-sf)*1024}' /proc/meminfo)
   disk=$(df -kP / 2>/dev/null | awk 'NR==2{printf "%.0f,%.0f", $2*1024, $3*1024}')
   [ -n "$disk" ] || disk="0,0"
+  mounts="" mount_at=""
+  if [ -s "$MOUNT_CACHE" ] && read -r mount_at mounts < "$MOUNT_CACHE"; then
+    if ! num_ok "$mount_at" || [ -z "$mounts" ] || [ $((sample_at - mount_at)) -gt 150 ]; then
+      mounts="" mount_at=""
+    elif [ "$mount_at" = "$mount_ack" ]; then
+      mounts='"cached"'
+    fi
+  fi
   tf="" uf=""
   for x in /proc/net/tcp /proc/net/tcp6; do [ -r "$x" ] && tf="$tf $x"; done
   for x in /proc/net/udp /proc/net/udp6; do [ -r "$x" ] && uf="$uf $x"; done
   tcp=$( [ -n "$tf" ] && awk 'FNR>1{n++} END{print n+0}' $tf || echo 0)
   udp=$( [ -n "$uf" ] && awk 'FNR>1{n++} END{print n+0}' $uf || echo 0)
   procs=$(set -- /proc/[0-9]*; echo $#)
-  sys=$(printf '{"cpu":%s,"load":[%s,%s,%s],"mem":[%s],"disk":[%s],"tcp":%s,"udp":%s,"procs":%s,"uptime":%s}' \
-    "$cpu" "$l1" "$l2" "$l3" "$mem" "$disk" "$tcp" "$udp" "$procs" "$up")
+  sys=$(printf '{"cpu":%s,"load":[%s,%s,%s],"mem":[%s],"disk":[%s],"mounts":%s,"tcp":%s,"udp":%s,"procs":%s,"uptime":%s}' \
+    "$cpu" "$l1" "$l2" "$l3" "$mem" "$disk" "${mounts:-[]}" "$tcp" "$udp" "$procs" "$up")
 }
 
 # 静态信息：系统、内核、CPU 型号、核心数、虚拟化（首次和之后每 10 分钟发一次）
@@ -285,6 +368,10 @@ HOST=$(hostname 2>/dev/null | tr -cd 'A-Za-z0-9._-')
 VER=$(sha256sum "$0" 2>/dev/null | cut -c1-12 | tr -cd '0-9a-f')
 ifc="" cpu_t="" cpu_i="" info_at=""
 prober &
+mount_ack=""
+MOUNT_CACHE="$STATE_DIR/mounts"
+: > "$MOUNT_CACHE"
+mount_loop &
 
 while :; do
   if [ "$IFACE" = "auto" ]; then ifc=$(detect_iface); else ifc=$IFACE; fi
@@ -323,6 +410,7 @@ EOF
     lat=$(lat_json)
     body=$(printf '{"rx":%s,"tx":%s,"stream":"%s","samples":%s,"iface":"%s","hostname":"%s","agent":"%s","sys":%s%s%s}' "$sent_rx" "$sent_tx" "$stream" "$samples" "$(clean "$ifc")" "$HOST" "$VER" "$sys" "$info" "$lat")
     if resp=$(post "$body") && printf '%s' "$resp" | grep -Eq '"ok":[[:space:]]*true'; then
+      mount_ack=$mount_at
       ack_samples || { echo "无法更新上报状态" >&2; exit 1; }
       [ -n "$lat_files" ] && (cd "$LAT_DIR" && rm -f $lat_files)
       lat_files=""
