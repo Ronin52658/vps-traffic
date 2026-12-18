@@ -195,6 +195,26 @@ class PanelTests(unittest.TestCase):
         self.batch(T+10,*rows,stream="c"*32)
         self.assertEqual(self.summary(T+10)["cycle"]["used"],100)
 
+    def test_17_server_order(self):
+        """拖动排序提交 ID 列表后，重新读取首页应保持相同顺序。"""
+        class Local:
+            def read_json(self):
+                return {"ids": [2, 3, 1]}
+
+            def send_json(self, code, payload):
+                return code, payload
+
+        with vt.txn() as db:
+            for name in ("second", "third"):
+                db.execute("INSERT INTO servers(name,token,created_at) VALUES(?,?,?)",
+                           (name, secrets.token_urlsafe(24), T))
+        api = vt.Handler.api
+        self.assertEqual(api(Local(), "POST", "/api/order", {})[0], 200)
+        vt.init_db()
+        code, rows = api(Local(), "GET", "/api/servers", {})
+        self.assertEqual(code, 200)
+        self.assertEqual([row["id"] for row in rows], [2, 3, 1])
+
     def test_16_legacy_schema(self):
         """旧分钟表自动添加时长字段并保留旧数据"""
         with vt.txn() as db:

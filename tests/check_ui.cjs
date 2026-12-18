@@ -74,4 +74,19 @@ async function check() {
     process.exitCode = 1;
   } else console.log("PASS 未发生跨服务器误操作。");
 }
-check().catch(e=>{ console.error(e); process.exitCode=2; });
+async function checkOrder() {
+  const requests = [];
+  ctx.saveOrder = async (path, opt) => requests.push([path, opt.method, JSON.parse(opt.body).ids]);
+  element("#orderList").children = [];
+  run("SERVERS = [{id:7},{id:2},{id:15}]; renderOrder = renderList = () => {}; api = saveOrder;");
+  await run("moveServer(0, 2)");
+  await run("moveServer(1, 1)");
+  assert.deepEqual(requests, [["/api/order", "POST", [2,15,7]]]);
+  assert.equal(run("SERVERS.map(s => s.id).join()"), "2,15,7");
+  run('api = async () => {throw new Error("offline")}');
+  await run("moveServer(2, 0)");
+  assert.equal(run("SERVERS.map(s => s.id).join()"), "2,15,7");
+  assert.equal(run("orderSaving"), false);
+  console.log("PASS 拖动提交顺序、原位松开不写入、保存失败回滚");
+}
+check().then(checkOrder).catch(e=>{ console.error(e); process.exitCode=2; });

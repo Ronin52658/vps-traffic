@@ -234,6 +234,27 @@ h3{font-size:15px;margin:0 0 6px}
 .order{display:grid;gap:10px}
 .order-row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px 8px 8px 14px;border-radius:12px;box-shadow:var(--inset-sm)}
 .order-name{display:flex;align-items:center;gap:8px;min-width:0}
+#orderList{grid-template-columns:minmax(0,1fr)}
+#orderList .order-row{min-width:0;padding-left:6px;gap:6px;user-select:none;background:var(--bg)}
+#orderList .order-name{flex:1}
+.order-grip{flex:none;width:28px;height:34px;touch-action:none;color:var(--muted);display:grid;place-items:center}
+.order-grip::before{content:"";width:12px;height:18px;background:radial-gradient(circle,currentColor 1.6px,transparent 1.8px) 0 0/6px 6px}
+#orderList:not([aria-busy=true]) .order-row:not(:only-child){cursor:grab}
+#orderList .order-row:hover .order-grip,#orderList .dragging .order-grip{color:var(--rx)}
+#orderList .order-row:only-child .order-grip{display:none}
+#orderList .order-name img{pointer-events:none}
+#orderList.sorting{cursor:grabbing}
+#orderList.sorting .order-row{pointer-events:none}
+#orderList.sorting .dragging{z-index:1;box-shadow:var(--raise);outline:2px solid var(--rx);outline-offset:-1px}
+#orderList[aria-busy=true]{cursor:progress}
+@media (prefers-reduced-motion:no-preference){
+  #orderList.sorting .order-row:not(.dragging){transition:transform .13s ease-out}
+}
+@media (max-width:420px){
+  #orderList .actions{gap:5px}
+  #orderList .btn.sq{min-width:30px;padding:5px 7px}
+  #orderList .order-name{gap:4px}
+}
 .order-name > span:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .btn.sq{padding:5px 10px;min-width:36px}
 .order .actions{flex-wrap:nowrap;gap:8px}
@@ -686,7 +707,7 @@ const keepLogin = on => { try { on ? localStorage.setItem(LS_KEY, String(Date.no
 
   const realFetch = window.fetch.bind(window);
   window.fetch = async (input, opt = {}) => {
-    const u = new URL(typeof input === "string" ? input : input.url, location.href);
+    const u = new URL(typeof input === "string" ? input : input.url, location.protocol === "file:" ? "https://demo.invalid/" : location.href);
     if (!u.pathname.startsWith("/api/")) return realFetch(input, opt);
     let body = opt.body;
     if (typeof body === "string") { try { body = JSON.parse(body); } catch { body = {}; } }
@@ -915,7 +936,17 @@ function renderList() {
 }
 
 async function refresh(quiet) {
-  try { SERVERS = await api("/api/servers"); renderList(); } catch (e) { if (!quiet && e.message !== "未登录") toast(e.message); }
+  const revision = orderRevision;
+  if (orderSaving || cancelOrderDrag) return;
+  try {
+    const rows = await api("/api/servers");
+    if (orderSaving || cancelOrderDrag || revision !== orderRevision) return;
+    const changed = rows.length !== SERVERS.length || rows.some((s, i) =>
+      s.id !== SERVERS[i].id || s.name !== SERVERS[i].name || s.country !== SERVERS[i].country);
+    SERVERS = rows;
+    renderList();
+    if (changed && $("#orderList")) renderOrder();
+  } catch (e) { if (!quiet && e.message !== "未登录") toast(e.message); }
 }
 
 /* ---------- 图表 ---------- */
@@ -951,12 +982,14 @@ function statWells(items) {
 /* ---------- 侧滑面板 ---------- */
 let detailSeq = 0;
 function openSheet(html) {
+  if (cancelOrderDrag) cancelOrderDrag();
   ++detailSeq;
   $("#sheet").classList.add("open"); document.body.style.overflow = "hidden";
   $("#panel").innerHTML = html; $("#panel").scrollTop = 0;
   const c = $("#closeBtn"); if (c) c.onclick = closeSheet;
 }
 function closeSheet() {
+  if (cancelOrderDrag) cancelOrderDrag();
   ++detailSeq;
   $("#sheet").classList.remove("open"); document.body.style.overflow = ""; CUR = null; refresh();
 }
@@ -1805,11 +1838,108 @@ function openRange() {
 }
 
 /* ---------- 首页排序 ---------- */
+let orderRevision = 0, orderSaving = false, cancelOrderDrag = null;
+
+// 鼠标拖动和箭头共用一次保存。丢弃先前发起的轮询结果，避免顺序被旧数据覆盖。
+async function moveServer(from, to) {
+  if (orderSaving || from === to || from < 0 || from >= SERVERS.length || to < 0 || to >= SERVERS.length) return;
+  const before = SERVERS;
+  const list = [...before];
+  list.splice(to, 0, ...list.splice(from, 1));
+  ++orderRevision;
+  orderSaving = true;
+  SERVERS = list;
+  renderOrder(); renderList();
+  $("#orderList").children[to]?.scrollIntoView({block:"nearest"});
+  try {
+    await api("/api/order", {method: "POST", body: JSON.stringify({ids: list.map(s => s.id)})});
+  } catch (e) {
+    SERVERS = before;
+    renderList();
+    toast("排序保存失败，已恢复原顺序。" + e.message);
+  } finally {
+    orderSaving = false;
+    renderOrder();
+  }
+}
+
+function startOrderDrag(e) {
+  const el = e.currentTarget, row = e.target.closest(".order-row");
+  if (!row || e.button !== 0 || !e.isPrimary || orderSaving || cancelOrderDrag ||
+      SERVERS.length < 2 || e.target.closest(".actions")) return;
+  // 鼠标可拖动整行，触屏仅从手柄开始，保留列表上下滑动。
+  if (e.pointerType !== "mouse" && !e.target.closest(".order-grip")) return;
+  e.preventDefault();
+  const panel = $("#panel"), rows = Array.from(el.children);
+  const from = rows.indexOf(row), step = rows[1].offsetTop - rows[0].offsetTop;
+  const start = e.clientY, scroll = panel.scrollTop, pointer = e.pointerId;
+  let to = from, y = start, frame = 0, active = false;
+  el.setPointerCapture(pointer);
+
+  function position() {
+    const dy = Math.max(-from * step, Math.min((rows.length - 1 - from) * step, y - start + panel.scrollTop - scroll));
+    row.style.transform = `translateY(${dy}px)`;
+    const next = from + Math.round(dy / step);
+    if (next === to) return;
+    to = next;
+    rows.forEach((item, i) => {
+      if (i === from) return;
+      const shift = i > from && i <= to ? -step : i < from && i >= to ? step : 0;
+      item.style.transform = shift ? `translateY(${shift}px)` : "";
+    });
+  }
+
+  function scrollEdge() {
+    frame = 0;
+    const bounds = panel.getBoundingClientRect();
+    const edge = y < bounds.top + 44 ? y - bounds.top - 44 : Math.max(0, y - bounds.bottom + 44);
+    const speed = Math.max(-14, Math.min(14, edge / 3));
+    if (!speed || (speed < 0 ? to === 0 : to === rows.length - 1)) return;
+    const old = panel.scrollTop;
+    panel.scrollTop += speed;
+    if (old === panel.scrollTop) return;
+    position();
+    frame = requestAnimationFrame(scrollEdge);
+  }
+
+  function move(ev) {
+    if (ev.pointerId !== pointer) return;
+    y = ev.clientY;
+    if (!active && Math.abs(y - start) < 4) return;
+    active = true;
+    el.classList.add("sorting");
+    row.classList.add("dragging");
+    position();
+    if (!frame) frame = requestAnimationFrame(scrollEdge);
+  }
+
+  function finish(ev) {
+    if (ev && ev.pointerId != null && ev.pointerId !== pointer) return;
+    cancelAnimationFrame(frame);
+    el.onpointermove = el.onpointerup = el.onpointercancel = el.onlostpointercapture = null;
+    window.removeEventListener("blur", finish);
+    cancelOrderDrag = null;
+    if (el.hasPointerCapture(pointer)) el.releasePointerCapture(pointer);
+    el.classList.remove("sorting");
+    row.classList.remove("dragging");
+    rows.forEach(item => item.style.transform = "");
+    if (ev && ev.type === "pointerup" && active) moveServer(from, to);
+  }
+
+  cancelOrderDrag = finish;
+  el.onpointermove = move;
+  el.onpointerup = el.onpointercancel = el.onlostpointercapture = finish;
+  window.addEventListener("blur", finish);
+}
+
 function renderOrder() {
   const el = $("#orderList"); if (!el) return;
+  el.setAttribute("aria-busy", String(orderSaving));
+  el.onpointerdown = startOrderDrag;
   if (!SERVERS.length) { el.innerHTML = `<p class="hint">还没有服务器。</p>`; return; }
   el.innerHTML = SERVERS.map((s, i) => `
     <div class="order-row">
+      <span class="order-grip" aria-hidden="true" title="拖动排序"></span>
       <span class="order-name"><span class="flag">${flag(s.country)}</span><span>${esc(s.name)}</span></span>
       <span class="actions">
         <button class="btn sq" data-mv="top" data-i="${i}" ${i === 0 ? "disabled" : ""} title="置顶" aria-label="置顶">⤒</button>
@@ -1817,12 +1947,12 @@ function renderOrder() {
         <button class="btn sq" data-mv="down" data-i="${i}" ${i === SERVERS.length - 1 ? "disabled" : ""} title="下移" aria-label="下移">↓</button>
       </span>
     </div>`).join("");
-  el.querySelectorAll("[data-mv]").forEach(b => b.onclick = async () => {
-    const i = +b.dataset.i, list = [...SERVERS], [it] = list.splice(i, 1);
-    list.splice(b.dataset.mv === "top" ? 0 : b.dataset.mv === "up" ? i - 1 : i + 1, 0, it);
-    const before = SERVERS; SERVERS = list; renderOrder(); renderList();
-    try { await api("/api/order", {method: "POST", body: JSON.stringify({ids: list.map(s => s.id)})}); }
-    catch (e) { SERVERS = before; renderOrder(); renderList(); toast(e.message); }
+  el.querySelectorAll("[data-mv]").forEach(b => {
+    if (orderSaving) b.disabled = true;
+    b.onclick = () => {
+      const i = +b.dataset.i;
+      moveServer(i, b.dataset.mv === "top" ? 0 : b.dataset.mv === "up" ? i - 1 : i + 1);
+    };
   });
 }
 
@@ -1850,7 +1980,7 @@ function openSettings() {
       <p class="hint" style="margin-bottom:12px">新增服务器后会生成 Agent 安装命令。修改或删除已有服务器，请在首页点开该服务器，进入“设置”分页。</p>
       <button class="btn primary" id="addBtn">新增服务器</button>
       <h3 style="margin-top:20px">首页排序</h3>
-      <p class="hint" style="margin-bottom:12px">点箭头调整顺序，改动立即保存。</p>
+      <p class="hint" style="margin-bottom:12px">拖动服务器行调整顺序，松开自动保存。按 Esc 取消，也可点箭头置顶或上下移动。</p>
       <div id="orderList" class="order"></div>
     </div>
     <div class="card">
@@ -2029,6 +2159,7 @@ fetch("/api/site").then(r => r.json()).then(j => {
   if (j.theme && j.theme !== window.__theme.get()) window.__theme.set(j.theme);
 }).catch(() => {});
 function showLogin() {
+  if (cancelOrderDrag) cancelOrderDrag();
   ++detailSeq; CUR = null;
   $("#mainView").hidden = true; $("#loginView").hidden = false;
   $("#sheet").classList.remove("open"); document.body.style.overflow = ""; clearInterval(timer);
@@ -2073,7 +2204,11 @@ $("#loginForm").onsubmit = async e => {
 $("#rangeBtn").onclick = openRange;
 $("#settingsBtn").onclick = openSettings;
 $("#sheet").onclick = e => { if (e.target.id === "sheet") closeSheet(); };
-document.addEventListener("keydown", e => { if (e.key === "Escape" && $("#sheet").classList.contains("open")) closeSheet(); });
+document.addEventListener("keydown", e => {
+  if (e.key !== "Escape") return;
+  if (cancelOrderDrag) cancelOrderDrag();
+  else if ($("#sheet").classList.contains("open")) closeSheet();
+});
 showMain().catch(() => showLogin());
 </script>
 </body>

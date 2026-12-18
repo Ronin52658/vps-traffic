@@ -364,7 +364,7 @@ const keepLogin = on => { try { on ? localStorage.setItem(LS_KEY, String(Date.no
 
   const realFetch = window.fetch.bind(window);
   window.fetch = async (input, opt = {}) => {
-    const u = new URL(typeof input === "string" ? input : input.url, location.href);
+    const u = new URL(typeof input === "string" ? input : input.url, location.protocol === "file:" ? "https://demo.invalid/" : location.href);
     if (!u.pathname.startsWith("/api/")) return realFetch(input, opt);
     let body = opt.body;
     if (typeof body === "string") { try { body = JSON.parse(body); } catch { body = {}; } }
