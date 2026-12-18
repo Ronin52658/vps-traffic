@@ -1,0 +1,77 @@
+// 在 vps-traffic 仓库根目录执行 node tests/check_ui.cjs
+// 使用内存里的模拟 DOM 和请求队列。没有实际网络访问或服务器操作。
+const fs = require("node:fs");
+const vm = require("node:vm");
+const assert = require("node:assert/strict");
+const html = fs.readFileSync("index.html", "utf8");
+const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1]);
+scripts.forEach(s => new vm.Script(s));
+const main = scripts.find(s => s.includes("async function renderDetail()"));
+const end = main.indexOf('fetch("/api/site")');
+assert.ok(end > 0);
+const nodes = new Map();
+function element(id) {
+  if (!nodes.has(id)) nodes.set(id, {
+    style:{}, classList:{add(){},remove(){}}, querySelectorAll(){return []},
+    reset_type:{value:"monthly"}
+  });
+  return nodes.get(id);
+}
+const queue = [];
+const writes = [];
+const fakeApi = (path, options) => {
+  if (options?.method) {
+    writes.push({path, method:options.method});
+    return Promise.resolve({});
+  }
+  return new Promise(resolve => queue.push({path, resolve}));
+};
+const ctx = vm.createContext({
+  document:{querySelector:element, body:element("body")},
+  fakeApi, prompt:()=>"server-A"
+});
+const run = code => vm.runInContext(code,ctx);
+run(main.slice(0,end));
+run(`api = fakeApi; refresh = loadGroups = tabMonitor = async () => {};
+     toast = () => {}; META.tz = "Asia/Shanghai";`);
+function reply(server) {
+  const q = queue.shift();
+  assert.equal(q.path, "/api/servers/" + server.id);
+  q.resolve(server);
+}
+async function check() {
+  const a = {id:1,name:"server-A",cycle:{rx:0,tx:0,used:0},today:{rx:0,tx:0},billing:"sum"};
+  const b = {...a,id:2,name:"server-B"};
+  const slow = run("openDetail(1)");
+  const pendingA = queue.shift();
+  assert.equal(pendingA.path, "/api/servers/1");
+  run("closeSheet()");
+  const fast = run("openDetail(2)");
+  reply(b);
+  await fast;
+  const settings = run('TAB = "settings"; renderDetail()');
+  reply(b);
+  await settings;
+  assert.ok(element("#panel").innerHTML.includes(b.name));
+  pendingA.resolve(a);
+  await slow;
+  const title = element("#panel").innerHTML.includes(a.name) ? a.name : b.name;
+  console.log("最后打开服务器 B，A 的旧请求延迟返回。当前标题", title, "当前 CUR", run("CUR"));
+  // 仅检查前端生成的请求地址。模拟确认输入 server-A，所有请求止于 fakeApi。
+  await element("#delBtn").onclick();
+  console.log("模拟输入 server-A 后生成的操作", writes);
+  run('META.tz = "Asia/Shanghai"; Date.now = () => Date.parse("2026-12-01T04:00:00Z")');
+  const start = Date.parse("2026-01-01T00:00:00+08:00") / 1000;
+  const range = run(`cycleRange({start:${start}, end:${start+730*86400}})`);
+  assert.equal(range.start,"2026-01-01");
+  assert.equal(range.end,"2026-12-01");
+  const clipped = run("cycleRange({start: 1704067200, end: null})");
+  assert.equal(clipped.clipped,true);
+  assert.equal(run("daysBetween('" + clipped.start + "','" + clipped.end + "')"),400);
+  console.log("PASS 长周期按当前日期和保留期截断");
+  if (title !== b.name || writes.length) {
+    console.error("FAIL 旧响应覆盖了当前服务器设置，请检查操作目标。");
+    process.exitCode = 1;
+  } else console.log("PASS 未发生跨服务器误操作。");
+}
+check().catch(e=>{ console.error(e); process.exitCode=2; });

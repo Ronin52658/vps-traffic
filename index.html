@@ -368,7 +368,13 @@ function monthRange(offset) {
 }
 const lastDays = n => ({start: addDays(todayIso(), -(n - 1)), end: todayIso()});
 // 周期结束点是下个周期起点的 0 点，所以区间的最后一天要往前推一秒
-const cycleRange = c => ({start: fd(c.start), end: c.end ? fd(c.end - 1) : todayIso()});
+function cycleRange(c) {
+  const today = todayIso(), start = fd(c.start);
+  const end = c.closed && c.end ? fd(c.end - 1) : today;
+  const earliest = addDays(today, -399);
+  if (end < earliest) return null;
+  return {start: start < earliest ? earliest : start, end, clipped: start < earliest};
+}
 const rangeLabel = r => `${r.start} 至 ${r.end}（${daysBetween(r.start, r.end)} 天）`;
 
 /* ---------- 用量表 ---------- */
@@ -557,12 +563,15 @@ function statWells(items) {
 }
 
 /* ---------- 侧滑面板 ---------- */
+let detailSeq = 0;
 function openSheet(html) {
+  ++detailSeq;
   $("#sheet").classList.add("open"); document.body.style.overflow = "hidden";
   $("#panel").innerHTML = html; $("#panel").scrollTop = 0;
   const c = $("#closeBtn"); if (c) c.onclick = closeSheet;
 }
 function closeSheet() {
+  ++detailSeq;
   $("#sheet").classList.remove("open"); document.body.style.overflow = ""; CUR = null; refresh();
 }
 const panelTop = title => `<div class="panel-top"><h2>${title}</h2><button class="btn" id="closeBtn">关闭</button></div>`;
@@ -603,8 +612,12 @@ async function updateDetailHead() {
 }
 
 async function renderDetail() {
+  const id = CUR, tab = TAB, seq = ++detailSeq;
+  const current = () => seq === detailSeq && id === CUR && tab === TAB;
   let s;
-  try { s = await api(`/api/servers/${CUR}`); } catch (e) { toast(e.message); return closeSheet(); }
+  try { s = await api(`/api/servers/${id}`); }
+  catch (e) { if (current()) { toast(e.message); closeSheet(); } return; }
+  if (!current() || s.id !== id) return;
   $("#panel").innerHTML = `
     ${panelTop(`<span class="led ${s.online ? "on" : ""}"></span>${esc(s.name)} <span class="flag">${flag(s.country)}</span>`)}
     <div id="dHead">${detailHead(s)}</div>
@@ -620,7 +633,7 @@ async function renderDetail() {
   else if (TAB === "daily") await tabDaily();
   else if (TAB === "range") await tabRange(s);
   else if (TAB === "cycles") await tabCycles();
-  else tabSettings(s);
+  else tabSettings(s, current);
 }
 
 /* ---------- 监控：系统信息 + 折线图 ---------- */
@@ -750,7 +763,9 @@ function lineChart(pts, series, fmt, opt, rng) {
 }
 
 async function tabDaily() {
-  const data = await api(`/api/servers/${CUR}/daily?days=${RANGE}`);
+  const seq = detailSeq, days = RANGE;
+  const data = await api(`/api/servers/${CUR}/daily?days=${days}`);
+  if (seq !== detailSeq || days !== RANGE) return;
   const sum = data.reduce((a, d) => [a[0] + d.rx, a[1] + d.tx], [0, 0]);
   $("#tabBody").innerHTML = `
     <div class="card">
@@ -770,9 +785,12 @@ async function tabDaily() {
 
 let hourlyTimer = null;
 function loadHourly(day, cardId = "hourlyCard") {
+  const seq = detailSeq;
   clearTimeout(hourlyTimer);
   hourlyTimer = setTimeout(async () => {
+    if (seq !== detailSeq) return;
     const data = await api(`/api/servers/${CUR}/hourly?date=${day}`);
+    if (seq !== detailSeq) return;
     const card = $("#" + cardId); if (!card) return;
     card.style.display = "block";
     card.innerHTML = `<h3>${day} 每小时</h3>
@@ -807,10 +825,12 @@ function bindRangePicker(presets, onQuery) {
 }
 
 async function tabRange(s) {
+  const seq = detailSeq;
   const cycles = await api(`/api/servers/${CUR}/cycles`);
+  if (seq !== detailSeq) return;
   const cur = cycles.find(c => !c.closed), prev = cycles.find(c => c.closed);
   const presets = [["本周期", () => cycleRange(cur)]];
-  if (prev) presets.push(["上个周期", () => cycleRange(prev)]);
+  if (prev && cycleRange(prev)) presets.push(["上个周期", () => cycleRange(prev)]);
   presets.push(["近 7 天", () => lastDays(7)], ["近 30 天", () => lastDays(30)], ["本月", () => monthRange(0)], ["上月", () => monthRange(-1)]);
   DRANGE = DRANGE || cycleRange(cur);
   $("#tabBody").innerHTML = `
@@ -822,12 +842,14 @@ async function tabRange(s) {
     $("#rErr").textContent = "";
     try {
       const data = await api(`/api/servers/${CUR}/daily?start=${r.start}&end=${r.end}`);
+      if (seq !== detailSeq) return;
       DRANGE = r;
       const rx = data.reduce((a, d) => a + d.rx, 0), tx = data.reduce((a, d) => a + d.tx, 0);
       const used = s.billing === "out" ? tx : s.billing === "in" ? rx : s.billing === "max" ? Math.max(rx, tx) : rx + tx;
       $("#rangeResult").innerHTML = `
         <div class="card" style="margin-top:18px">
           <h3 class="num">${rangeLabel(r)}</h3>
+          ${r.clipped ? '<p class="hint">仅显示最近 400 天内的明细，完整用量请看“周期”。</p>' : ""}
           ${statWells([["下行", fb(rx), "rx"], ["上行", fb(tx), "tx"], ["合计", fb(rx + tx)], [`计费用量（${BILLING[s.billing]}）`, fb(used)]])}
           <div class="readout num" id="rReadout">点击柱状图查看当天明细</div>
           ${barChart(data, d => d.date.slice(5), d => {
@@ -835,14 +857,16 @@ async function tabRange(s) {
             loadHourly(d.date, "rHourly");
           })}
         </div>`;
-    } catch (e) { $("#rErr").textContent = e.message; }
+    } catch (e) { if (seq === detailSeq) $("#rErr").textContent = e.message; }
   };
   bindRangePicker(presets, run);
   run(DRANGE);
 }
 
 async function tabCycles() {
+  const seq = detailSeq;
   const rows = await api(`/api/servers/${CUR}/cycles`);
+  if (seq !== detailSeq) return;
   const reason = {auto: "自动", manual: "手动"};
   $("#tabBody").innerHTML = `
     <div class="card table-wrap">
@@ -976,7 +1000,7 @@ function copyText(t) {
   else done(fallback());
 }
 
-function tabSettings(s) {
+function tabSettings(s, current) {
   $("#tabBody").innerHTML = `
     <div class="card">${serverForm(s)}</div>
     <div class="card">
@@ -999,23 +1023,27 @@ function tabSettings(s) {
       </div>
     </div>`;
   bindForm(async d => {
-    await api(`/api/servers/${CUR}`, {method: "PUT", body: JSON.stringify(d)});
-    toast("已保存设置"); await loadGroups(); renderDetail();
+    if (!current()) return;
+    await api(`/api/servers/${s.id}`, {method: "PUT", body: JSON.stringify(d)});
+    await loadGroups(); if (current()) { toast("已保存设置"); renderDetail(); }
   });
   fillAltInstall($("#altBox"), s.token);
   $("#copyBtn").onclick = () => copyText($("#cmd").textContent);
   $("#tokenBtn").onclick = async () => {
-    if (!confirm("重新生成后，旧 Token 立即失效，需要在 VPS 上重新运行安装命令。继续？")) return;
-    const r = await api(`/api/servers/${CUR}/token`, {method: "POST"});
+    if (!current() || !confirm("重新生成后，旧 Token 立即失效，需要在 VPS 上重新运行安装命令。继续？")) return;
+    const r = await api(`/api/servers/${s.id}/token`, {method: "POST"});
+    if (!current()) return;
     $("#cmd").textContent = installCmd(r.token); fillAltInstall($("#altBox"), r.token); toast("已重新生成 Token");
   };
   $("#resetBtn").onclick = async () => {
-    if (!confirm(`立即重置“${s.name}”的流量？当前周期会保存到历史。`)) return;
-    await api(`/api/servers/${CUR}/reset`, {method: "POST"}); toast("已重置流量"); TAB = "cycles"; renderDetail();
+    if (!current() || !confirm(`立即重置“${s.name}”的流量？当前周期会保存到历史。`)) return;
+    await api(`/api/servers/${s.id}/reset`, {method: "POST"});
+    if (current()) { toast("已重置流量"); DRANGE = null; TAB = "cycles"; renderDetail(); }
   };
   $("#delBtn").onclick = async () => {
-    if (prompt(`输入服务器名称“${s.name}”确认删除`) !== s.name) return;
-    await api(`/api/servers/${CUR}`, {method: "DELETE"}); toast("已删除服务器"); await loadGroups(); closeSheet();
+    if (!current() || prompt(`输入服务器名称“${s.name}”确认删除`) !== s.name) return;
+    await api(`/api/servers/${s.id}`, {method: "DELETE"});
+    await loadGroups(); if (current()) { toast("已删除服务器"); closeSheet(); }
   };
 }
 
@@ -1514,7 +1542,7 @@ function openSettings() {
   $("#grpMgrBtn").onclick = openGroups;
   const ntHint = () => {
     const eff = META.offline_effective || 180, set = META.offline_after || 180;
-    $("#ntHint").textContent = eff > set ? `空闲上报间隔较长，实际按 ${Math.round(eff / 60 * 10) / 10} 分钟判定离线（至少是空闲间隔的两倍再加 30 秒）。` : "";
+    $("#ntHint").textContent = eff > set ? `上报间隔较长，实际按 ${Math.round(eff / 60 * 10) / 10} 分钟判定离线（至少是两种间隔中较长者的两倍再加 30 秒）。` : "";
   };
   ntHint();
   $("#ntForm").onsubmit = async e => {
@@ -1558,7 +1586,7 @@ function openSettings() {
     e.preventDefault();
     try {
       const r = await api("/api/settings", {method: "POST", body: JSON.stringify({interval: +ivf.interval.value, idle_interval: +ivf.idle_interval.value})});
-      META.interval = r.interval; META.idle_interval = r.idle_interval; $("#ivErr").textContent = ""; startLive();
+      META.interval = r.interval; META.idle_interval = r.idle_interval; META.offline_effective = r.offline_effective; ntHint(); $("#ivErr").textContent = ""; startLive();
       toast(`已保存：实时 ${r.interval} 秒，空闲 ${r.idle_interval} 秒`);
     } catch (err) { $("#ivErr").textContent = err.message; }
   };
@@ -1576,7 +1604,7 @@ function openSettings() {
   const file = $("#restoreFile"), btn = $("#restoreBtn");
   file.onchange = () => { btn.disabled = !file.files.length; $("#restoreErr").textContent = ""; };
   btn.onclick = async () => {
-    const f = file.files[0]; if (!f) return;
+    const f = file.files[0], seq = detailSeq; if (!f) return;
     if (!confirm(`用“${f.name}”替换当前面板的所有数据？`)) return;
     btn.disabled = true; btn.textContent = "还原中…"; $("#restoreErr").textContent = "";
     try {
@@ -1585,10 +1613,17 @@ function openSettings() {
       const j = await r.json().catch(() => ({}));
       if (r.status === 401) return showLogin();
       if (!r.ok) throw new Error(j.error || r.statusText);
-      $("#restoreResult").innerHTML = `已还原 ${j.servers} 台服务器、${j.cycles} 个周期、${j.hourly} 条小时明细。<br>还原前的数据库已保存为 ${esc(j.safety_copy)}。`;
+      const result = `已还原 ${j.servers} 台服务器、${j.cycles} 个周期、${j.hourly} 条小时明细。<br>还原前的数据库已保存为 ${esc(j.safety_copy)}。`;
       toast("已还原备份"); file.value = "";
+      try {
+        await showMain();
+        if (seq === detailSeq) {
+          openSettings();
+          $("#restoreResult").innerHTML = result;
+        }
+      } catch (e) { toast("还原已完成，请刷新页面以加载最新设置"); }
     } catch (e) {
-      $("#restoreErr").textContent = e.message;
+      if (seq === detailSeq) $("#restoreErr").textContent = e.message;
     } finally {
       btn.textContent = "还原这份备份"; btn.disabled = !file.files.length;
     }
@@ -1608,6 +1643,7 @@ fetch("/api/site").then(r => r.json()).then(j => {
   if (j.theme && j.theme !== window.__theme.get()) window.__theme.set(j.theme);
 }).catch(() => {});
 function showLogin() {
+  ++detailSeq; CUR = null;
   $("#mainView").hidden = true; $("#loginView").hidden = false;
   $("#sheet").classList.remove("open"); document.body.style.overflow = ""; clearInterval(timer);
 }
@@ -1633,6 +1669,7 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) live
 async function showMain() {
   META = await api("/api/meta");
   applySiteName(META.site_name);
+  if (META.theme && META.theme !== window.__theme.get()) window.__theme.set(META.theme);
   $("#loginView").hidden = true; $("#mainView").hidden = false;
   await loadGroups(); groupsAt = Date.now();
   await refresh();

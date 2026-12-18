@@ -1,0 +1,233 @@
+"""在仓库根目录执行 python3 tests/test_panel.py。使用临时数据库，不联网。"""
+import importlib.util
+import os
+import secrets
+import sqlite3
+import sys
+import tempfile
+import unittest
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from unittest.mock import patch
+
+sys.dont_write_bytecode = True
+root = Path.cwd()
+if not all((root / f).is_file() for f in ("server.py", "agent_pin.json", "index.html")):
+    sys.exit("请在 vps-traffic 仓库根目录运行本脚本。")
+spec = importlib.util.spec_from_file_location("panel_under_test", root / "server.py")
+vt = importlib.util.module_from_spec(spec)
+with patch.dict(os.environ, VT_TZ="Asia/Shanghai", VT_TG_CHAT="", VT_TG_TOKEN=""):
+    spec.loader.exec_module(vt)
+vt.tg_send = lambda *args: None
+vt.geo_lookup_async = lambda *args: None
+BASE_TZ = timezone(timedelta(hours=8))
+T = int(datetime(2026, 12, 1, 0, 0, tzinfo=BASE_TZ).timestamp())
+
+
+class PanelTests(unittest.TestCase):
+    def setUp(self):
+        folder = Path(tempfile.gettempdir()) / ("vt-test-" + secrets.token_hex(12))
+        folder.mkdir(mode=0o755 if os.name == "nt" else 0o700)
+        self.addCleanup(self.clean_test_files, folder)
+        vt.DB_PATH = str(folder / "test.db")
+        vt.TZ = BASE_TZ
+        vt.RECENT.clear()
+        vt.LAST_REPORT.clear()
+        vt.LAST_VIEW = 0
+        vt.START_TIME = T - 86400
+        self.token = secrets.token_urlsafe(24)
+        with patch.dict(os.environ, VT_PASSWORD=secrets.token_urlsafe(16)):
+            vt.init_db()
+        with vt.txn() as db:
+            db.execute("INSERT INTO servers(name,token,created_at) VALUES(?,?,?)",
+                       ("sample", self.token, T - 86400))
+
+    @staticmethod
+    def clean_test_files(folder):
+        for item in folder.iterdir():
+            if item.is_file():
+                item.unlink()
+        folder.rmdir()
+
+    def report(self, ts, rx=0, **extra):
+        with patch.object(vt.time, "time", return_value=ts):
+            code, response = vt.handle_report(self.token, dict(rx=rx, **extra))
+        self.assertEqual(code, 200, response)
+        return response
+
+    def summary(self, ts):
+        with vt.txn() as db:
+            row = db.execute("SELECT * FROM servers WHERE id=1").fetchone()
+            return vt.server_summary(db, row, ts)
+
+    def test_01_normal(self):
+        """常规计量、跨月换期和地址更新"""
+        self.report(T - 60, 120)
+        self.report(T + 1, 30, tx=15)
+        self.report(T + 2, ip_only=1)
+        self.assertEqual(self.summary(T + 2)["cycle"]["used"], 45)
+        with vt.txn() as db:
+            self.assertEqual(db.execute("SELECT rx FROM cycles WHERE closed=1").fetchone()[0], 120)
+            self.assertEqual(vt.range_totals(db, date(2026,11,30), date(2026,12,1))[0]["used"], 165)
+
+    def test_02_billing(self):
+        """四种计费公式、闰年短月"""
+        self.assertEqual([vt.billed(7, 3, k) for k in ("sum","in","out","max")], [10,7,3,7])
+        self.assertEqual(vt.month_boundary(2024,2,31), vt.local_midnight(date(2024,2,29)))
+
+    def test_03_false_offline(self):
+        """按允许的 300 秒实时、60 秒空闲上报，下一次上报前应在线"""
+        vt.set_intervals(300, 60)
+        wait = self.report(T)["interval"]
+        self.assertEqual(wait, 300)
+        vt.check_alive(T + 181)
+        self.assertTrue(self.summary(T + 181)["online"], f"判离线阈值 {vt.offline_after()}s，上报间隔 {wait}s")
+
+    def test_04_history_speed(self):
+        """300 秒匀速接收 300000 字节，历史速率应与实时值相符"""
+        vt.set_intervals(3, 300)
+        self.assertEqual(self.report(T, sys={"cpu":5})["interval"], 300)
+        self.report(T + 300, 300000, sys={"cpu":5})
+        self.assertEqual(self.summary(T + 300)["rate_rx"], 1000)
+        with vt.txn() as db:
+            history = vt.metrics_series(db, 1, "1h", T + 300)
+        self.assertEqual(history[-1]["rx_rate"], 1000)
+
+    def test_05_backup_values(self):
+        """正常导出再还原后，最近一份内存、Swap、磁盘快照应保持原值"""
+        self.report(T, 10, sys={"mem":[8000,3000,4000,1000],"disk":[50000,20000]})
+        before = self.summary(T)["sys"]
+        vt.restore_backup(vt.export_backup())
+        after = self.summary(T)["sys"]
+        keys = ("mem_total","mem_used","swap_total","swap_used","disk_total","disk_used")
+        self.assertEqual([after[k] for k in keys], [before[k] for k in keys])
+
+    def test_06_restore_cache(self):
+        """还原后实时曲线不应保留备份之后的样本"""
+        self.report(T, sys={"cpu":10})
+        path = vt.export_backup()
+        self.report(T + 60, sys={"cpu":95})
+        vt.restore_backup(path)
+        with vt.txn() as db:
+            series = vt.metrics_series(db, 1, "live", T + 60)
+        self.assertNotIn(95, [p["cpu"] for p in series])
+
+    def test_07_restore_failure(self):
+        """模拟还原过程中的 SQLite 写入错误，原库应仍可直接使用"""
+        self.report(T, 100)
+        path = vt.export_backup()
+        self.report(T + 10, 25)
+        with patch.object(vt, "normalize_restored", side_effect=sqlite3.OperationalError("simulated I/O failure")):
+            with self.assertRaises(sqlite3.OperationalError):
+                vt.restore_backup(path)
+        self.assertEqual(self.summary(T + 11)["cycle"]["rx"], 125)
+
+    def test_08_timezone(self):
+        """UTC+05:30 的 00:10 收到 100 字节应计入当日"""
+        vt.TZ = timezone(timedelta(hours=5, minutes=30))
+        day = date(2026,12,1)
+        t = vt.local_midnight(day) + 600
+        self.report(t, 100)
+        self.assertEqual(self.summary(t)["cycle"]["rx"], 100)
+        self.assertEqual(self.summary(t)["today"]["rx"], 100)
+
+    def test_09_latency(self):
+        """修改目标后，旧目标的在途样本不应归到新目标。仅使用模拟数据"""
+        class Local:
+            def read_json(self):
+                return {"name":"new","host":"new.example","kind":"icmp","servers":[1]}
+            def send_json(self, code, payload):
+                return code
+        with vt.txn() as db:
+            db.execute("INSERT INTO latency_tasks(name,host) VALUES('old','old.example')")
+            vt.set_task_servers(db, 1, [1])
+        self.assertIn("old.example", self.report(T)["probes"])
+        self.assertEqual(vt.Handler.api_latency(Local(),"PUT","/api/latency/1",T+5),200)
+        # Agent 在此请求的响应中才会知道配置已更改。
+        self.assertIn("new.example", self.report(T+60, lat=[[1,5,5,123,2,130]])["probes"])
+        with vt.txn() as db:
+            data = vt.latency_series(db,1,{},T+60)["tasks"][0]
+        self.assertEqual(data["host"], "new.example")
+        self.assertIsNone(data["stats"]["last"])
+
+    def batch(self, ts, *items, stream="a" * 32):
+        return self.report(ts, sum(i[3] for i in items), tx=sum(i[4] for i in items),
+                           stream=stream, samples=[list(i) for i in items])
+
+    def test_10_retry_and_restart(self):
+        """丢失确认后重发旧样本和新样本，重启面板后仍去重"""
+        a = (1,T,T+10,100,10)
+        b = (2,T+10,T+20,20,2)
+        self.batch(T+10,a)
+        vt.init_db()
+        self.batch(T+20,a,b)
+        self.batch(T+21,a,b)
+        self.assertEqual(self.summary(T+21)["cycle"]["used"],132)
+        self.batch(T+22,a,stream="b" * 32)
+        self.assertEqual(self.summary(T+22)["cycle"]["used"],242)
+
+    def test_11_backlog(self):
+        """旧周期 100 字节，跨月样本 21 字节按时长拆为 10 和 11，最后再记 30"""
+        self.report(T-120)
+        self.batch(T+60,(1,T-120,T-10,100,0),(2,T-10,T+10,21,0),(3,T+10,T+60,30,0))
+        view = self.summary(T+60)
+        self.assertEqual(view["cycle"]["rx"],41)
+        self.assertEqual(view["today"]["rx"],41)
+        with vt.txn() as db:
+            self.assertEqual(db.execute("SELECT rx FROM cycles WHERE closed=1").fetchone()[0],110)
+            self.assertEqual(db.execute("SELECT SUM(rx) FROM traffic_hourly").fetchone()[0],151)
+
+    def test_12_long_cycle(self):
+        """后端允许 730 天周期，按日查询仍限制 400 天。前端范围见 check_ui.cjs"""
+        f = vt.clean_server_input(dict(name="test", reset_type="interval",
+                                      interval_days=730, anchor="2026-01-01"))
+        self.assertEqual(vt.next_boundary(f,T) - vt.prev_boundary(f,T), 730*86400)
+        with self.assertRaises(ValueError):
+            vt.parse_range({"start":["2026-01-01"],"end":["2027-12-31"]}, T)
+        start,end = vt.parse_range({"start":["2026-01-01"],"end":["2026-12-01"]}, T)
+        self.assertEqual((end-start).days,334)
+
+    def test_15_invalid_batch(self):
+        """合计不一致时整批拒绝，不能推进游标"""
+        rows = [[1,T,T+10,100,0]]
+        status,_ = vt.handle_report(self.token,dict(rx=1,stream="c"*32,samples=rows))
+        self.assertEqual(status,400)
+        self.batch(T+10,*rows,stream="c"*32)
+        self.assertEqual(self.summary(T+10)["cycle"]["used"],100)
+
+    def test_16_legacy_schema(self):
+        """旧分钟表自动添加时长字段并保留旧数据"""
+        with vt.txn() as db:
+            db.execute("DROP TABLE metrics_minute")
+            db.execute("CREATE TABLE metrics_minute(server_id INTEGER, ts INTEGER, rx INTEGER)")
+            db.execute("INSERT INTO metrics_minute VALUES(1,?,123)", (T,))
+            vt.migrate(db)
+            vt.migrate(db)
+            self.assertEqual(tuple(db.execute("SELECT rx,elapsed FROM metrics_minute").fetchone()),(123,60))
+
+    def test_13_default_intervals(self):
+        """默认设置下前台、空闲间隔与离线时间"""
+        vt.LAST_VIEW = T
+        self.assertEqual(self.report(T)["interval"], 3)
+        self.assertEqual(self.report(T+91)["interval"], 60)
+        self.assertTrue(self.summary(T+151)["online"])
+        self.assertFalse(self.summary(T+272)["online"])
+
+    def test_14_groups_and_restore(self):
+        """正常还原应恢复分组和周期流量"""
+        self.report(T,123)
+        with vt.txn() as db:
+            db.execute("INSERT INTO server_groups(name) VALUES('group1')")
+            vt.set_server_groups(db,1,[1])
+        path = vt.export_backup()
+        self.report(T+60,456)
+        with vt.txn() as db:
+            vt.set_server_groups(db,1,[])
+        vt.restore_backup(path)
+        self.assertEqual(self.summary(T+61)["cycle"]["rx"],123)
+        with vt.txn() as db:
+            self.assertEqual(vt.list_groups(db)[0]["servers"],[1])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
