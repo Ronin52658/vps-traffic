@@ -35,7 +35,7 @@
   const now0 = nowS(), today = dayStart(now0), first = today - (DAYS - 1) * D;
   const SEEDS = [
     {name: "HK-NAT-01", country: "HK", ip: "203.0.113.24", sysSpec: {os: "Debian GNU/Linux 12 (bookworm)", kernel: "6.1.0-27-cloud-amd64", arch: "x86_64", cpu_model: "AMD EPYC 7B13", cores: 1, virt: "lxc", mem: 512, disk: 5, cpu: 18, memF: .34, diskF: .41, tcp: 140, procs: 38, up: 41}, note: "", quota_gb: 1000, billing: "sum", reset_type: "monthly", reset_day: 1, avg: 21, boost: [11, 2.7], rxShare: 0.71, iface: "eth0", hostname: "hk-nat-01"},
-    {name: "JP-Tokyo-IIJ", country: "JP", ip: "198.51.100.77", sysSpec: {os: "Debian GNU/Linux 13 (trixie)", kernel: "6.12.38+deb13-cloud-amd64", arch: "x86_64", cpu_model: "Intel(R) Xeon(R) Gold 6148 CPU @ 2.40GHz", cores: 2, virt: "kvm", mem: 2048, disk: 40, cpu: 6, memF: .22, diskF: .18, tcp: 60, procs: 96, up: 87}, quota_gb: 500, billing: "out", reset_type: "monthly", reset_day: 15, avg: 11, rxShare: 0.32, iface: "ens3", hostname: "tyo-iij", manualSplit: 52},
+    {name: "JP-Tokyo-IIJ", country: "JP", ip: "198.51.100.77", sysSpec: {os: "Debian GNU/Linux 13 (trixie)", kernel: "6.12.38+deb13-cloud-amd64", arch: "x86_64", cpu_model: "Intel(R) Xeon(R) Gold 6148 CPU @ 2.40GHz", cores: 2, virt: "kvm", mem: 2048, disk: 240, mounted: true, cpu: 6, memF: .22, diskF: .58, tcp: 60, procs: 96, up: 87}, quota_gb: 500, billing: "out", reset_type: "monthly", reset_day: 15, avg: 11, rxShare: 0.32, iface: "ens3", hostname: "tyo-iij", manualSplit: 52},
     {name: "US-LA-CN2GIA", country: "US", ip: "198.51.100.140", sysSpec: {os: "Debian GNU/Linux 12 (bookworm)", kernel: "6.1.0-31-amd64", arch: "x86_64", cpu_model: "Intel(R) Xeon(R) CPU E5-2680 v4 @ 2.40GHz", cores: 2, virt: "kvm", mem: 1024, disk: 20, cpu: 12, memF: .41, diskF: .29, tcp: 210, procs: 84, up: 55}, quota_gb: 2000, billing: "max", reset_type: "monthly", reset_day: 1, avg: 34, rxShare: 0.62, iface: "eth0", hostname: "lax-gia"},
     {name: "SG-Relay", country: "SG", ip: "203.0.113.201", sysSpec: {os: "Debian GNU/Linux 11 (bullseye)", kernel: "5.10.0-33-amd64", arch: "x86_64", cpu_model: "AMD EPYC 7543 32-Core Processor", cores: 1, virt: "openvz", mem: 256, disk: 3, cpu: 4, memF: .48, diskF: .52, tcp: 35, procs: 21, up: 12}, quota_gb: 300, billing: "sum", reset_type: "interval", interval_days: 30, anchorDaysAgo: 77, avg: 6.2, rxShare: 0.5, iface: "venet0", hostname: "sg-relay"},
     {name: "DE-Hetzner-AX", country: "DE", ip: "203.0.113.88", sysSpec: {os: "Debian GNU/Linux 12 (bookworm)", kernel: "6.1.0-28-amd64", arch: "x86_64", cpu_model: "AMD Ryzen 5 3600 6-Core Processor", cores: 12, virt: "none", mem: 65536, disk: 1024, cpu: 23, memF: .37, diskF: .63, tcp: 820, procs: 312, up: 203, swap: 4096}, quota_gb: 20480, billing: "out", reset_type: "monthly", reset_day: 5, avg: 260, rxShare: 0.28, iface: "enp7s0", hostname: "fsn-ax41"},
@@ -120,9 +120,21 @@
   function sysOf(s, now) {
     if (!s.sysSpec) return null;
     const m = metricAt(s, now), p = s.sysSpec;
+    const extra = p.mounted;
+    const rootSize = extra ? 40 * GiB : m.disk_total;
+    const rootUsed = extra ? 11 * GiB : m.disk_used;
+    const mounts = [{id:"252:1",path:"/",device:"/dev/vda1",fs:"ext4",remote:false,
+      total:rootSize,used:rootUsed,avail:Math.floor((rootSize - rootUsed) * .96)}];
+    if (extra) {
+      const used = m.disk_used - rootUsed;
+      mounts.push({id:"252:16",path:"/data",device:"/dev/vdb",fs:"xfs",remote:false,
+        total:200 * GiB,used,avail:200 * GiB - used});
+      mounts.push({id:"0:48",path:"/mnt/备份",device:"",fs:"nfs4",remote:true,
+        total:1024 * GiB,used:794 * GiB,avail:230 * GiB});
+    }
     return {cpu: m.cpu, load: [m.load1, +(m.load1 * .92).toFixed(2), +(m.load1 * .85).toFixed(2)],
       mem_total: m.mem_total, mem_used: m.mem_used, swap_total: m.swap_total, swap_used: m.swap_used,
-      disk_total: m.disk_total, disk_used: m.disk_used, tcp: m.tcp, udp: m.udp, procs: m.procs,
+      disk_total: m.disk_total, disk_used: m.disk_used, mounts, tcp: m.tcp, udp: m.udp, procs: m.procs,
       uptime: Math.round(p.up * 86400 + (now - now0) + 3600 * 5 + 1234)};
   }
   function metricsSeries(s, rng, now) {

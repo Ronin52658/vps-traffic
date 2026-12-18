@@ -234,6 +234,42 @@ class PanelTests(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual([(g["id"], g["servers"]) for g in groups], [(3, [1]), (1, [1]), (2, [])])
 
+    def test_19_mount_totals(self):
+        """根盘、挂载盘、重复设备、共享盘和离线挂载点应分开处理。"""
+        def mount(dev, path, remote=0):
+            return [dev, "nfs4" if remote else "xfs", "/dev/vdb", path.encode().hex(), remote, 1000, 300, 670]
+        rows = [mount("8:1", "/"), mount("8:2", "/data 资料"), mount("8:2", "/alias"),
+                mount("0:9", "/nas", 1), mount("8:3", "/data 资料"),
+                ["8:4", "ext4", "/dev/vdc", "2f6f6666", 0, None, None, None]]
+        self.report(T, sys={"disk":[1000,300], "mounts":rows})
+        view = self.summary(T)["sys"]
+        self.assertEqual([m["path"] for m in view["mounts"]], ["/", "/data 资料", "/nas", "/off"])
+        self.assertEqual(view["mounts"][2]["device"], "")
+        self.assertIsNone(view["mounts"][3]["total"])
+        self.assertEqual((view["disk_total"], view["disk_used"]), (2000,600))
+        self.report(T+3, sys={"disk":[1000,300], "mounts":"cached"})
+        self.assertEqual(self.summary(T+3)["sys"], view)
+        with vt.txn() as db:
+            for mode in ("1h","live"):
+                sample = vt.metrics_series(db,1,mode,T+3)[-1]
+                self.assertEqual((sample["disk_total"],sample["disk_used"]), (2000,600))
+        path = vt.export_backup()
+        self.report(T+60, sys={"disk":[1000,301], "mounts":[rows[0]]})
+        self.assertEqual(self.summary(T+60)["sys"]["disk_total"],1000)
+        self.assertEqual(len(self.summary(T+60)["sys"]["mounts"]),1)
+        vt.restore_backup(path)
+        self.assertEqual(self.summary(T+61)["sys"],view)
+
+    def test_20_mount_fallback(self):
+        """不带挂载明细的旧 Agent 和异常记录不能影响流量或根盘。"""
+        for n, extra in enumerate(({}, {"mounts":[]}, {"mounts":[None, {}, [1],
+                ["8:1","ext4","/dev/test","zz",0,1,0,1],
+                ["8:1","ext4","/dev/test","2f",0,5,9,-1]]})):
+            self.report(T+n, rx=10, sys={"disk":[500,200],**extra})
+            view = self.summary(T+n)
+            self.assertEqual((view["sys"]["disk_total"],view["sys"]["disk_used"]),(500,200))
+            self.assertEqual(view["cycle"]["rx"],(n+1)*10)
+
     def test_16_legacy_schema(self):
         """旧分钟表自动添加时长字段并保留旧数据"""
         with vt.txn() as db:

@@ -147,6 +147,14 @@ header .sub{color:var(--muted);font-size:13px;margin-top:8px}
 .trio .r{color:var(--rx)} .trio .t{color:var(--tx)}
 /* 详情：信息格 */
 .info{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:12px}
+.mount-list{display:grid;gap:12px;margin-top:14px}
+.mount-item{min-width:0;padding:12px 14px}
+.mount-line{display:flex;align-items:baseline;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.mount-line strong{font-size:14px;overflow-wrap:anywhere}
+.mount-line b{margin-left:auto;font-size:14px}
+.mount-line small{color:var(--muted);font-size:12px;overflow-wrap:anywhere}
+.mount-item .mini{margin:9px 0}
+.mount-kind{margin-right:8px;color:var(--muted);font-size:12px}
 .info .well{padding:10px 12px;min-width:0;overflow-wrap:anywhere}
 .info small{display:block;color:var(--muted);font-size:12px}
 .info div div{font-size:13.5px;word-break:break-word}
@@ -466,6 +474,7 @@ function card(s) {
   const y = s.online ? s.sys : null, i = s.info || {}, k = cycleInfo(s);
   const memP = y && y.mem_total ? pctOf(y.mem_used, y.mem_total) : null;
   const diskP = y && y.disk_total ? pctOf(y.disk_used, y.disk_total) : null;
+  const disks = y?.mounts?.filter(m => !m.remote && m.total).length || 0;
   const trafficBar = k.quota > 0
     ? `<div class="mini"><span class="${k.hot ? "lv2" : lv(k.pct)}" style="width:calc((100% - 4px) * ${clamp(k.pct) / 100})"></span>${k.timePct !== null ? `<span class="knob" style="left:calc(2px + (100% - 4px) * ${k.timePct / 100})"></span>` : ""}</div>`
     : `<div class="mini"></div>`;
@@ -473,7 +482,7 @@ function card(s) {
     s.online ? (y ? upText(y.uptime) : "在线") : (s.last_seen ? `离线 ${fd(s.last_seen, true).slice(5)}` : "尚未上报"),
     shortOs(i.os), i.cores ? `${i.cores} 核` : "",
   ].filter(Boolean).map(t => `<span class="tag">${esc(t)}</span>`).join("")
-    + (s.agent_outdated ? `<span class="tag warn" title="这台的 Agent 不是当前版本。在这台 VPS 上运行仓库里的 update.sh 升级（见 README“更新 Agent”）">Agent 需更新</span>` : "");
+    + (s.agent_outdated ? `<span class="tag warn" title="${META.agent?.local_only ? "请使用本地包中的 install.sh 和 agent.sh 更新，详见 README" : "在这台 VPS 上运行仓库里的 update.sh 升级（见 README“更新 Agent”）"}">Agent 需更新</span>` : "");
   return `
     <button class="row" data-id="${s.id}">
       <div class="row-head">
@@ -484,7 +493,7 @@ function card(s) {
       <div class="res num">
         ${resCell("CPU", y ? y.cpu : null, "", y ? y.load.map(v => v == null ? "-" : v.toFixed(2)).join("　") : "—")}
         ${resCell("内存", memP, "", y ? `${fb(y.mem_used)} / ${fb(y.mem_total)}` : "—")}
-        ${resCell("硬盘", diskP, "", y ? `${fb(y.disk_used)} / ${fb(y.disk_total)}` : "—")}
+        ${resCell(disks > 1 ? `硬盘 · ${disks} 卷` : "硬盘", diskP, "", diskP != null ? `${fb(y.disk_used)} / ${fb(y.disk_total)}` : "—")}
         <div><div class="k"><span class="lbl">流量</span><b class="${k.hot ? "pace-hot" : ""}">${k.pct == null ? "∞" : k.pct.toFixed(1) + "%"}</b></div>
           ${trafficBar}<div class="v">${fb(k.c.used)} / ${k.quota > 0 ? +s.quota_gb + " GB" : "∞"}</div></div>
       </div>
@@ -679,6 +688,29 @@ async function renderDetail() {
 }
 
 /* ---------- 监控：系统信息 + 折线图 ---------- */
+function mountInfo(y) {
+  if (!y?.mounts?.length) return "";
+  const local = y.mounts.filter(m => !m.remote), remote = y.mounts.filter(m => m.remote);
+  const item = m => {
+    const pct = m.total > 0 && m.used != null ? pctOf(m.used, m.total) : null;
+    const type = m.remote ? "网络 / 共享" : m.path === "/" ? "系统盘" : "挂载盘";
+    const spec = [m.device, m.fs].filter(Boolean).join(" · ");
+    return `<div class="well mount-item">
+      <div class="mount-line"><strong><span class="mount-kind">${type}</span>${esc(m.path)}</strong>
+        <b class="${pct >= 90 ? "pace-hot" : ""}">${pct == null ? "容量不可用" : pct.toFixed(1) + "%"}</b></div>
+      <div class="mount-line"><small>${esc(spec)}</small></div>
+      ${pct == null ? "" : mini(pct, lv(pct)) + `<div class="mount-line">
+        <small>已用 ${fb(m.used)} / ${fb(m.total)}</small><small>可用 ${m.avail == null ? "—" : fb(m.avail)}</small>
+      </div>`}
+    </div>`;
+  };
+  return `<div class="card" id="mountCard" style="margin-top:18px">
+    <h3>磁盘与挂载点</h3>
+    <p class="hint">本地 ${local.length} 项${remote.length ? `，网络或共享 ${remote.length} 项。共享容量单独显示，不计入硬盘合计` : ""}。同一文件系统只统计一次。</p>
+    <div class="mount-list num">${[...local, ...remote].map(item).join("")}</div>
+  </div>`;
+}
+
 function monitorInfo(s) {
   const y = s.online ? s.sys : null, i = s.info || {};
   const cell = (k, v) => `<div class="well"><small>${k}</small><div>${v ? esc(v) : "—"}</div></div>`;
@@ -694,12 +726,13 @@ function monitorInfo(s) {
     ["负载", y ? y.load.map(v => v == null ? "-" : v.toFixed(2)).join(" / ") : ""],
     ["内存", y ? `${fb(y.mem_used)} / ${fb(y.mem_total)}（${pctOf(y.mem_used, y.mem_total).toFixed(1)}%）` : ""],
     ["Swap", y ? (y.swap_total ? `${fb(y.swap_used)} / ${fb(y.swap_total)}` : "未启用") : ""],
-    ["硬盘", y ? `${fb(y.disk_used)} / ${fb(y.disk_total)}（${pctOf(y.disk_used, y.disk_total).toFixed(1)}%）` : ""],
+    [y?.mounts?.length ? "本地硬盘合计" : "硬盘", y?.disk_total ? `${fb(y.disk_used)} / ${fb(y.disk_total)}（${pctOf(y.disk_used, y.disk_total).toFixed(1)}%）` : ""],
     ["网络连接", y ? `TCP ${y.tcp}，UDP ${y.udp}` : ""], ["进程", y ? String(y.procs) : ""],
   ];
   return `
     <div class="card"><h3>系统信息</h3><div class="info num" style="margin-top:10px">${sysItems.map(([k, v]) => cell(k, v)).join("")}</div></div>
-    <div class="card" style="margin-top:18px"><h3>当前状态</h3><div class="info num" style="margin-top:10px">${nowItems.map(([k, v]) => cell(k, v)).join("")}</div></div>`;
+    <div class="card" style="margin-top:18px"><h3>当前状态</h3><div class="info num" style="margin-top:10px">${nowItems.map(([k, v]) => cell(k, v)).join("")}</div></div>
+    ${mountInfo(y)}`;
 }
 
 async function tabMonitor(s) {
@@ -981,6 +1014,10 @@ const dlCmd = (f, url) => `if command -v curl >/dev/null; then curl -fsSL --prot
 function installCmd(token) {
   const b = META.base_url, a = META.agent;
   if (!a) return "# 面板没有配置 Agent 固定版本（agent_pin.json），无法生成安装命令";
+  if (a.local_only) return [
+    "# 先将本地包里的 install.sh 和 agent.sh 上传到这台 VPS 的 /root/ 目录",
+    `cd /root && echo "${a.install_sha256}  install.sh" | sha256sum -c - && sh ./install.sh --agent-file ./agent.sh --server '${b}' --token ${token} --interval ${META.interval || 3}`,
+  ].join("\n");
   const f = "/root/vps-traffic-install.sh";
   return [
     dlCmd(f, `https://raw.githubusercontent.com/${a.repo}/${a.commit}/install.sh`),
@@ -992,7 +1029,7 @@ function installCmd(token) {
 const MIRROR = "https://ghfast.top/";
 function altInstallHtml(token) {
   const b = META.base_url, a = META.agent;
-  if (!a) return "";
+  if (!a || a.local_only) return "";
   const raw = `https://raw.githubusercontent.com/${a.repo}/${a.commit}`, iv = META.interval || 3;
   const dl = `curl -fsSLO ${raw}/install.sh\ncurl -fsSLO ${raw}/agent.sh`;
   const off = `cd /root && echo "${a.install_sha256}  install.sh" | sha256sum -c - && sh install.sh --agent-file agent.sh --server '${b}' --token ${token} --interval ${iv} && rm -f install.sh agent.sh`;
@@ -1054,7 +1091,7 @@ function tabSettings(s, current) {
         <button class="btn" id="tokenBtn">重新生成 Token</button>
       </div>
       <div id="altBox"></div>
-      <p class="hint" style="margin-top:10px">脚本从 GitHub 固定提交 <code>${esc((META.agent && META.agent.commit || "").slice(0, 7))}</code> 下载，install.sh 和 agent.sh 都会先校验 SHA256，不一致就中止。默认自动检测默认路由网卡；要指定网卡可在第二行末尾加 <code>--iface eth0</code>。</p>
+      <p class="hint" style="margin-top:10px">${META.agent?.local_only ? "本地版使用随包脚本" : `脚本从 GitHub 固定提交 <code>${esc((META.agent?.commit || "").slice(0, 7))}</code> 下载`}，install.sh 和 agent.sh 都会先校验 SHA256，不一致就中止。默认自动检测默认路由网卡；要指定网卡可在第二行末尾加 <code>--iface eth0</code>。</p>
     </div>
     <div class="card">
       <h3>危险操作</h3>

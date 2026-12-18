@@ -128,7 +128,7 @@ CF_NETS = _parse_proxies(os.environ.get("VT_CLOUDFLARE_IPS") or CF_DEFAULT) if C
 
 
 def _load_agent_pin():
-    """Agent 从 GitHub 固定提交安装：仓库、40 位提交哈希、install.sh 的 SHA256"""
+    """Agent 固定版本及安装方式。未发布的本地包只使用随包脚本。"""
     pin = {}
     try:
         with open(os.path.join(BASE, "agent_pin.json"), encoding="utf-8") as f:
@@ -144,6 +144,7 @@ def _load_agent_pin():
         return None
     agent = (pin.get("agent_sha256") or "").lower()
     return {"repo": repo, "commit": commit, "install_sha256": sha,
+            "local_only": pin.get("local_only") is True and commit == pin.get("commit"),
             "agent_ver": agent[:12] if re.fullmatch(r"[0-9a-f]{64}", agent) else ""}
 
 
@@ -798,7 +799,42 @@ def _clamp_pct(v):
     return None if f is None else min(100.0, max(0.0, f))
 
 
-def parse_sys(d):
+def parse_mounts(rows):
+    """兼容 Agent 的紧凑记录和备份里的已展开记录，按设备号、路径去重。"""
+    if not isinstance(rows, list):
+        return []
+    mounts = []
+    keys, paths = set(), set()
+    for row in rows[:32]:
+        if isinstance(row, list) and len(row) == 8:
+            key, fs, device, encoded, remote, total, used, avail = row
+            if not isinstance(encoded, str) or not re.fullmatch(r"(?:[0-9a-f]{2}){1,192}", encoded):
+                continue
+            path = bytes.fromhex(encoded).decode("utf-8", errors="replace")
+        elif isinstance(row, dict):
+            key, fs, device, path, remote, total, used, avail = (
+                row.get(k) for k in ("id", "fs", "device", "path", "remote", "total", "used", "avail"))
+        else:
+            continue
+        if not (isinstance(key, str) and re.fullmatch(r"[0-9]{1,10}:[0-9]{1,10}", key)
+                and isinstance(fs, str) and re.fullmatch(r"[a-zA-Z0-9._+-]{1,32}", fs)
+                and isinstance(path, str) and re.fullmatch(r"/[^\x00-\x1f\x7f\ud800-\udfff]{0,191}", path)
+                and remote in (0, 1) and key not in keys and path not in paths):
+            continue
+        if remote or not isinstance(device, str) or not re.fullmatch(r"/dev/[a-zA-Z0-9_+.:/-]{1,91}", device):
+            device = ""
+        if not (type(total) is int and type(used) is int and 0 < total <= 10**18 and 0 <= used <= total):
+            total = used = avail = None
+        if type(avail) is not int or total is None or not 0 <= avail <= total:
+            avail = None
+        keys.add(key)
+        paths.add(path)
+        mounts.append(dict(id=key, fs=fs, device=device, path=path, remote=bool(remote),
+                           total=total, used=used, avail=avail))
+    return mounts
+
+
+def parse_sys(d, previous=None):
     """校验 Agent 送来的系统指标；格式不对的字段丢弃"""
     if not isinstance(d, dict):
         return None
@@ -817,6 +853,20 @@ def parse_sys(d):
     for k in ("mem_total", "mem_used", "swap_total", "swap_used", "disk_total", "disk_used", "tcp", "udp", "procs", "uptime"):
         if out[k] is not None:
             out[k] = int(out[k])
+    # 只有新版 Agent 明确表示沿用上次采样时才复用。空列表表示已卸载。
+    rows = d.get("mounts")
+    if rows == "cached" and isinstance(previous, dict):
+        rows = previous.get("mounts")
+    mounts = parse_mounts(rows)
+    if mounts:
+        out["mounts"] = mounts
+        local = [m for m in mounts if not m["remote"] and m["total"] is not None]
+        # 系统盘在挂载表中时只计一次；旧版 disk 字段可在 / 暂时读不到时兜底。
+        root = next((m for m in mounts if m["path"] == "/"), None)
+        fallback = root is None or (not root["remote"] and root["total"] is None)
+        for field in ("total", "used"):
+            key = "disk_" + field
+            out[key] = sum(m[field] for m in local) + ((out[key] or 0) if fallback else 0)
     return out
 
 
@@ -1010,7 +1060,9 @@ def handle_report(token, body, ip=""):
                      (now, rr, rt, iface, host, ip[:64], ver, srv["id"]))
         if ip:
             note_ip(conn, srv, ip, now)
-        sysd = parse_sys(body.get("sys"))
+        raw_sys = body.get("sys")
+        cached = isinstance(raw_sys, dict) and raw_sys.get("mounts") == "cached"
+        sysd = parse_sys(raw_sys, _loads(srv["metrics"]) if cached else None)
         if sysd:
             conn.execute("UPDATE servers SET metrics=? WHERE id=?", (json.dumps(sysd), srv["id"]))
             m = now - now % 60
@@ -1572,8 +1624,15 @@ def _json_clean(v, parser):
 def parse_saved_metrics(d):
     """快照已是展开后的存储格式，兼容早期直接存储的上报格式。"""
     if isinstance(d, dict) and "mem_total" in d:
+        # 快照中的 disk_total 已含数据盘，不能再把它作为根盘累加。
         d = dict(d, mem=[d.get(k) for k in ("mem_total", "mem_used", "swap_total", "swap_used")],
                  disk=[d.get(k) for k in ("disk_total", "disk_used")])
+        if d.get("mounts"):
+            out = parse_sys(dict(d, mounts=[]))
+            mounts = parse_mounts(d["mounts"])
+            if mounts:
+                out["mounts"] = mounts
+            return out
     return parse_sys(d)
 
 

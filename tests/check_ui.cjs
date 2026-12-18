@@ -107,4 +107,27 @@ async function checkOrder() {
   assert.equal(run("SERVERS.map(s=>s.id).join()"), "2,15,7");
   console.log("PASS 分组排序、首页分组栏同步、保留选中分组和成员、失败回滚");
 }
-check().then(checkOrder).catch(e=>{ console.error(e); process.exitCode=2; });
+function checkMounts() {
+  const mounts = [
+    {device:"/dev/vdb",path:"/data & 资料",fs:"xfs",remote:false,total:100,used:72,avail:26},
+    {device:"",path:"/nas",fs:"nfs4",remote:true,total:null,used:null,avail:null}
+  ];
+  const markup = run(`mountInfo({mounts:${JSON.stringify(mounts)}})`);
+  assert.match(markup, /data &amp; 资料/);
+  assert.match(markup, /72.0%/);
+  assert.match(markup, /可用 26 B/);
+  assert.match(markup, /网络或共享 1 项/);
+  assert.match(markup, /容量不可用/);
+  assert.equal(run("mountInfo({disk_total:100})"), "");
+  console.log("PASS 挂载点、可用容量、网络盘与旧版 Agent 显示");
+  run('META.agent = {local_only:true, repo:"test/repo", commit:"abc", install_sha256:"00"}');
+  const cmd = run('installCmd("sample")');
+  assert.match(cmd, /sha256sum -c - && sh \.\/install\.sh --agent-file \.\/agent\.sh/);
+  assert.doesNotMatch(cmd, /github|--ref/);
+  assert.equal(run('altInstallHtml("sample")'), "");
+  run("delete META.agent.local_only");
+  assert.match(run('installCmd("sample")'), /raw\.githubusercontent\.com\/test\/repo\/abc\/install\.sh/);
+  assert.match(run('altInstallHtml("sample")'), /--mirror/);
+  console.log("PASS 本地安装、已发布版本安装命令");
+}
+check().then(checkOrder).then(checkMounts).catch(e=>{ console.error(e); process.exitCode=2; });
