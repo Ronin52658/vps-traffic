@@ -234,32 +234,35 @@ h3{font-size:15px;margin:0 0 6px}
 .order{display:grid;gap:10px}
 .order-row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px 8px 8px 14px;border-radius:12px;box-shadow:var(--inset-sm)}
 .order-name{display:flex;align-items:center;gap:8px;min-width:0}
-#orderList{grid-template-columns:minmax(0,1fr)}
-#orderList .order-row{min-width:0;padding-left:6px;gap:6px;user-select:none;background:var(--bg)}
-#orderList .order-name{flex:1}
+.sortable{grid-template-columns:minmax(0,1fr)}
+.sortable .order-row{min-width:0;padding-left:6px;gap:6px;user-select:none;background:var(--bg)}
+.sortable .order-name{flex:1}
 .order-grip{flex:none;width:28px;height:34px;touch-action:none;color:var(--muted);display:grid;place-items:center}
 .order-grip::before{content:"";width:12px;height:18px;background:radial-gradient(circle,currentColor 1.6px,transparent 1.8px) 0 0/6px 6px}
-#orderList:not([aria-busy=true]) .order-row:not(:only-child){cursor:grab}
-#orderList .order-row:hover .order-grip,#orderList .dragging .order-grip{color:var(--rx)}
-#orderList .order-row:only-child .order-grip{display:none}
-#orderList .order-name img{pointer-events:none}
-#orderList.sorting{cursor:grabbing}
-#orderList.sorting .order-row{pointer-events:none}
-#orderList.sorting .dragging{z-index:1;box-shadow:var(--raise);outline:2px solid var(--rx);outline-offset:-1px}
-#orderList[aria-busy=true]{cursor:progress}
+.sortable:not([aria-busy=true]) .order-row:not(:only-child){cursor:grab}
+.sortable .order-row:hover .order-grip,.sortable .dragging .order-grip{color:var(--rx)}
+.sortable .order-row:only-child .order-grip{display:none}
+.sortable .order-name img{pointer-events:none}
+.sortable.sorting{cursor:grabbing}
+.sortable.sorting .order-row{pointer-events:none}
+.sortable.sorting .dragging{z-index:1;box-shadow:var(--raise);outline:2px solid var(--rx);outline-offset:-1px}
+.sortable[aria-busy=true]{cursor:progress}
 @media (prefers-reduced-motion:no-preference){
-  #orderList.sorting .order-row:not(.dragging){transition:transform .13s ease-out}
+  .sortable.sorting .order-row:not(.dragging){transition:transform .13s ease-out}
 }
 @media (max-width:420px){
-  #orderList .actions{gap:5px}
-  #orderList .btn.sq{min-width:30px;padding:5px 7px}
-  #orderList .order-name{gap:4px}
+  .sortable .actions{gap:5px}
+  .sortable .btn.sq{min-width:30px;padding:5px 7px}
+  .sortable .order-name{gap:4px}
 }
 .order-name > span:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .btn.sq{padding:5px 10px;min-width:36px}
 .order .actions{flex-wrap:nowrap;gap:8px}
 
 /* 分组 */
+.group-info{flex:1;min-width:0}
+.group-info b,.group-info small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.group-info small{color:var(--muted);font-size:12px}
 .grp-bar{margin:0 0 18px;flex-wrap:wrap}
 .grp-bar[hidden]{display:none}   /* .seg 的 display:flex 会盖过 hidden 属性 */
 .grp-bar button{flex:0 0 auto}
@@ -533,7 +536,12 @@ let loggedIn = false;
   const IV = {interval: 3, idle_interval: 60, site_name: "VPS 流量", theme: theme0, offline_notify: true, offline_after: 180};
 try { loggedIn = Number(localStorage.getItem(LS_KEY) || 0) > Date.now(); } catch (e) {}
 const keepLogin = on => { try { on ? localStorage.setItem(LS_KEY, String(Date.now() + 30 * 86400000)) : localStorage.removeItem(LS_KEY); } catch (e) {} };
-  let GR = null;
+  const GR = [
+    {id: 1, name: "亚洲", servers: S.filter(s => ["HK","JP","SG","KR"].includes(s.country)).map(s => s.id)},
+    {id: 2, name: "北美", servers: S.filter(s => s.country === "US").map(s => s.id)},
+    {id: 3, name: "欧洲", servers: S.filter(s => s.country === "DE").map(s => s.id)},
+    {id: 4, name: "中转", servers: S.filter(s => ["HK","SG"].includes(s.country)).map(s => s.id)}
+  ];
   const LT = [
     {id: 1, name: "1.1.1.1", kind: "icmp", host: "1.1.1.1", port: 0, interval: 60, base: 3},
     {id: 2, name: "8.8.8.8", kind: "icmp", host: "8.8.8.8", port: 0, interval: 60, base: 2},
@@ -597,7 +605,6 @@ const keepLogin = on => { try { on ? localStorage.setItem(LS_KEY, String(Date.no
       return R(200, {id: s.id, token: s.token});
     }
     // ---- 分组
-    if (GR === null) GR = [{id: 1, name: "亚洲", servers: S.slice(0, 2).map(x => x.id)}];
     if (path === "/api/groups" && method === "GET") return R(200, GR);
     if (path === "/api/groups" && method === "POST") {
       const n = String(body.name || "").trim(); if (!n || n.length > 20) return R(400, {error: "分组名称须为 1–20 个字符"});
@@ -880,14 +887,20 @@ function card(s) {
 }
 
 /* ---------- 分组：首页只显示当前分组的服务器，顶部汇总也只算这些 ---------- */
-let GROUPS = [], GROUP = 0;
+let GROUPS = [], GROUP = 0, groupRevision = 0, groupSaving = false;
 try { GROUP = +localStorage.getItem("vt-group") || 0; } catch (e) {}
 const curGroup = () => GROUPS.find(g => g.id === GROUP) || null;
 const visibleServers = () => { const g = curGroup(); return g ? SERVERS.filter(s => g.servers.includes(s.id)) : SERVERS; };
 async function loadGroups() {
-  try { GROUPS = await api("/api/groups"); } catch (e) { GROUPS = []; }
+  if (groupSaving || cancelOrderDrag) return;
+  const revision = ++groupRevision;
+  let groups;
+  try { groups = await api("/api/groups"); } catch (e) { return; }
+  if (groupSaving || cancelOrderDrag || revision !== groupRevision) return;
+  GROUPS = groups;
   if (GROUP && !curGroup()) GROUP = 0;
   renderGroupBar();
+  if ($("#groupOrder") && !GEDIT) renderGroupMgr();
 }
 function renderGroupBar() {
   const bar = $("#groupBar"); if (!bar) return;
@@ -1615,29 +1628,35 @@ async function openGroups() {
     <p class="hint" style="margin:6px 0 4px">首页顶部按分组切换，汇总（在线、网速、今日流量、内存、硬盘）和服务器列表只算当前分组。一台服务器可以在多个分组里；删除分组不会删除服务器。</p>
     <div class="lat-bar" style="margin-top:14px;justify-content:flex-end"><button class="btn primary" id="grpAdd">新建分组</button></div>
     <div id="grpMgr" style="margin-top:18px"></div>`);
-  $("#grpAdd").onclick = () => { GEDIT = {}; renderGroupMgr(); };
-  await loadGroups(); renderGroupMgr();
+  $("#grpAdd").onclick = () => {
+    if (cancelOrderDrag) cancelOrderDrag();
+    GEDIT = {}; renderGroupMgr();
+  };
+  await loadGroups();
+  if (!GEDIT) renderGroupMgr();
 }
 function renderGroupMgr() {
   const el = $("#grpMgr"); if (!el) return;
+  $("#grpAdd").disabled = groupSaving;
   if (GEDIT) return renderGroupForm(el, GEDIT);
   if (!GROUPS.length) { el.innerHTML = `<div class="card empty">还没有分组，点右上角“新建分组”。<br>例如按地区（香港、日本）、用途（落地、中转）或商家分组。</div>`; return; }
-  el.innerHTML = `<div class="order">${GROUPS.map((g, i) => `
-    <div class="lat-row">
-      <div class="t"><b>${esc(g.name)}</b><small>${g.servers.length} 台：${g.servers.length ? esc(g.servers.map(srvName).join("、")) : "还没有服务器"}</small></div>
-      <span class="actions" style="flex-wrap:nowrap;gap:8px">
+  el.innerHTML = `
+    ${GROUPS.length > 1 ? '<p class="hint" style="margin-bottom:12px">拖动分组调整首页分组栏顺序，松开自动保存。按 Esc 取消。</p>' : ""}
+    <div id="groupOrder" class="order sortable">${GROUPS.map((g, i) => `
+    <div class="order-row">
+      ${orderGrip}
+      <div class="group-info"><b>${esc(g.name)}</b><small>${g.servers.length} 台：${g.servers.length ? esc(g.servers.map(srvName).join("、")) : "还没有服务器"}</small></div>
+      <span class="actions">
         <button class="btn sq" data-mv="up" data-i="${i}" ${i === 0 ? "disabled" : ""} title="上移" aria-label="上移">↑</button>
         <button class="btn sq" data-mv="down" data-i="${i}" ${i === GROUPS.length - 1 ? "disabled" : ""} title="下移" aria-label="下移">↓</button>
         <button class="btn sq" data-edit="${i}">编辑</button>
       </span>
     </div>`).join("")}</div>`;
-  el.querySelectorAll("[data-edit]").forEach(b => b.onclick = () => { GEDIT = GROUPS[+b.dataset.edit]; renderGroupMgr(); });
-  el.querySelectorAll("[data-mv]").forEach(b => b.onclick = async () => {
-    const i = +b.dataset.i, list = [...GROUPS], [it] = list.splice(i, 1);
-    list.splice(b.dataset.mv === "up" ? i - 1 : i + 1, 0, it);
-    GROUPS = list; renderGroupMgr(); renderGroupBar();
-    try { await api("/api/groups/order", {method: "POST", body: JSON.stringify({ids: list.map(g => g.id)})}); }
-    catch (e) { toast(e.message); await loadGroups(); renderGroupMgr(); }
+  const list = $("#groupOrder");
+  bindOrder(list, moveGroup, groupSaving);
+  list.querySelectorAll("[data-edit]").forEach(b => b.onclick = () => {
+    if (cancelOrderDrag) cancelOrderDrag();
+    GEDIT = GROUPS[+b.dataset.edit]; renderGroupMgr();
   });
 }
 function renderGroupForm(el, g) {
@@ -1837,36 +1856,62 @@ function openRange() {
   run(GRANGE);
 }
 
-/* ---------- 首页排序 ---------- */
+/* ---------- 首页服务器和分组排序 ---------- */
+const orderGrip = '<span class="order-grip" aria-hidden="true" title="拖动排序"></span>';
 let orderRevision = 0, orderSaving = false, cancelOrderDrag = null;
 
-// 鼠标拖动和箭头共用一次保存。丢弃先前发起的轮询结果，避免顺序被旧数据覆盖。
-async function moveServer(from, to) {
-  if (orderSaving || from === to || from < 0 || from >= SERVERS.length || to < 0 || to >= SERVERS.length) return;
-  const before = SERVERS;
-  const list = [...before];
-  list.splice(to, 0, ...list.splice(from, 1));
-  ++orderRevision;
-  orderSaving = true;
-  SERVERS = list;
-  renderOrder(); renderList();
-  $("#orderList").children[to]?.scrollIntoView({block:"nearest"});
-  try {
-    await api("/api/order", {method: "POST", body: JSON.stringify({ids: list.map(s => s.id)})});
-  } catch (e) {
-    SERVERS = before;
-    renderList();
-    toast("排序保存失败，已恢复原顺序。" + e.message);
-  } finally {
-    orderSaving = false;
-    renderOrder();
-  }
+// 同一列表的箭头和拖动走同一个保存流程，按 ID 提交，不改动成员关系。
+function moveGroup(from, to) {
+  if (groupSaving || GEDIT) return;
+  return saveOrder(from, to, GROUPS, "/api/groups/order", "#groupOrder", (list, busy) => {
+    if (busy) ++groupRevision;
+    groupSaving = busy;
+    GROUPS = list;
+    renderGroupBar();
+    if (!GEDIT) renderGroupMgr();
+  });
 }
 
-function startOrderDrag(e) {
+function moveServer(from, to) {
+  if (orderSaving) return;
+  return saveOrder(from, to, SERVERS, "/api/order", "#orderList", (list, busy) => {
+    if (busy) ++orderRevision;
+    orderSaving = busy;
+    SERVERS = list;
+    renderOrder(); renderList();
+  });
+}
+
+async function saveOrder(from, to, before, path, selector, apply) {
+  if (from === to || from < 0 || from >= before.length || to < 0 || to >= before.length) return;
+  const list = [...before];
+  list.splice(to, 0, ...list.splice(from, 1));
+  apply(list, true);
+  $(selector)?.children[to]?.scrollIntoView({block:"nearest"});
+  try {
+    await api(path, {method: "POST", body: JSON.stringify({ids: list.map(s => s.id)})});
+  } catch (e) {
+    apply(before, false);
+    toast("排序保存失败，已恢复原顺序。" + e.message);
+    return;
+  }
+  apply(list, false);
+}
+
+function bindOrder(el, moveItem, busy) {
+  el.setAttribute("aria-busy", String(busy));
+  el.onpointerdown = busy ? null : e => startOrderDrag(e, moveItem);
+  if (busy) el.querySelectorAll("button").forEach(b => b.disabled = true);
+  el.querySelectorAll("[data-mv]").forEach(b => b.onclick = () => {
+    const i = +b.dataset.i;
+    moveItem(i, b.dataset.mv === "top" ? 0 : b.dataset.mv === "up" ? i - 1 : i + 1);
+  });
+}
+
+function startOrderDrag(e, moveItem) {
   const el = e.currentTarget, row = e.target.closest(".order-row");
-  if (!row || e.button !== 0 || !e.isPrimary || orderSaving || cancelOrderDrag ||
-      SERVERS.length < 2 || e.target.closest(".actions")) return;
+  if (!row || e.button !== 0 || !e.isPrimary || cancelOrderDrag ||
+      el.children.length < 2 || e.target.closest(".actions")) return;
   // 鼠标可拖动整行，触屏仅从手柄开始，保留列表上下滑动。
   if (e.pointerType !== "mouse" && !e.target.closest(".order-grip")) return;
   e.preventDefault();
@@ -1923,7 +1968,7 @@ function startOrderDrag(e) {
     el.classList.remove("sorting");
     row.classList.remove("dragging");
     rows.forEach(item => item.style.transform = "");
-    if (ev && ev.type === "pointerup" && active) moveServer(from, to);
+    if (ev && ev.type === "pointerup" && active) moveItem(from, to);
   }
 
   cancelOrderDrag = finish;
@@ -1934,12 +1979,10 @@ function startOrderDrag(e) {
 
 function renderOrder() {
   const el = $("#orderList"); if (!el) return;
-  el.setAttribute("aria-busy", String(orderSaving));
-  el.onpointerdown = startOrderDrag;
   if (!SERVERS.length) { el.innerHTML = `<p class="hint">还没有服务器。</p>`; return; }
   el.innerHTML = SERVERS.map((s, i) => `
     <div class="order-row">
-      <span class="order-grip" aria-hidden="true" title="拖动排序"></span>
+      ${orderGrip}
       <span class="order-name"><span class="flag">${flag(s.country)}</span><span>${esc(s.name)}</span></span>
       <span class="actions">
         <button class="btn sq" data-mv="top" data-i="${i}" ${i === 0 ? "disabled" : ""} title="置顶" aria-label="置顶">⤒</button>
@@ -1947,13 +1990,7 @@ function renderOrder() {
         <button class="btn sq" data-mv="down" data-i="${i}" ${i === SERVERS.length - 1 ? "disabled" : ""} title="下移" aria-label="下移">↓</button>
       </span>
     </div>`).join("");
-  el.querySelectorAll("[data-mv]").forEach(b => {
-    if (orderSaving) b.disabled = true;
-    b.onclick = () => {
-      const i = +b.dataset.i;
-      moveServer(i, b.dataset.mv === "top" ? 0 : b.dataset.mv === "up" ? i - 1 : i + 1);
-    };
-  });
+  bindOrder(el, moveServer, orderSaving);
 }
 
 /* ---------- 设置：密码、备份、还原 ---------- */
@@ -1981,7 +2018,7 @@ function openSettings() {
       <button class="btn primary" id="addBtn">新增服务器</button>
       <h3 style="margin-top:20px">首页排序</h3>
       <p class="hint" style="margin-bottom:12px">拖动服务器行调整顺序，松开自动保存。按 Esc 取消，也可点箭头置顶或上下移动。</p>
-      <div id="orderList" class="order"></div>
+      <div id="orderList" class="order sortable"></div>
     </div>
     <div class="card">
       <h3>分组</h3>

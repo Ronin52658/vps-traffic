@@ -76,9 +76,9 @@ async function check() {
 }
 async function checkOrder() {
   const requests = [];
-  ctx.saveOrder = async (path, opt) => requests.push([path, opt.method, JSON.parse(opt.body).ids]);
+  ctx.recordOrder = async (path, opt) => requests.push([path, opt.method, JSON.parse(opt.body).ids]);
   element("#orderList").children = [];
-  run("SERVERS = [{id:7},{id:2},{id:15}]; renderOrder = renderList = () => {}; api = saveOrder;");
+  run("SERVERS = [{id:7},{id:2},{id:15}]; renderOrder = renderList = () => {}; api = recordOrder;");
   await run("moveServer(0, 2)");
   await run("moveServer(1, 1)");
   assert.deepEqual(requests, [["/api/order", "POST", [2,15,7]]]);
@@ -88,5 +88,23 @@ async function checkOrder() {
   assert.equal(run("SERVERS.map(s => s.id).join()"), "2,15,7");
   assert.equal(run("orderSaving"), false);
   console.log("PASS 拖动提交顺序、原位松开不写入、保存失败回滚");
+
+  element("#groupOrder").children = [];
+  element("#groupBar").dataset = {};
+  run("api = recordOrder; renderGroupMgr = () => {}; GROUP = 8;");
+  run('GROUPS = [{id:8,name:"亚洲",servers:[7,2]},{id:3,name:"欧洲",servers:[15]},{id:6,name:"中转",servers:[2]}]');
+  await run("moveGroup(2, 0)");
+  assert.deepEqual(requests[1], ["/api/groups/order", "POST", [6,8,3]]);
+  assert.equal(run("GROUP"), 8);
+  assert.equal(run("visibleServers().map(s=>s.id).join()"), "2,7");
+  assert.match(element("#groupBar").innerHTML, /全部.*中转.*亚洲.*欧洲/s);
+  const bar = element("#groupBar").innerHTML;
+  run('api = async () => {throw new Error("offline")}');
+  await run("moveGroup(0, 2)");
+  assert.equal(run("GROUPS.map(g=>g.id).join()"), "6,8,3");
+  assert.equal(element("#groupBar").innerHTML, bar);
+  assert.equal(run("groupSaving"), false);
+  assert.equal(run("SERVERS.map(s=>s.id).join()"), "2,15,7");
+  console.log("PASS 分组排序、首页分组栏同步、保留选中分组和成员、失败回滚");
 }
 check().then(checkOrder).catch(e=>{ console.error(e); process.exitCode=2; });

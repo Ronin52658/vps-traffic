@@ -215,6 +215,25 @@ class PanelTests(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual([row["id"] for row in rows], [2, 3, 1])
 
+    def test_18_group_order(self):
+        """重新加载后保留分组顺序与多组成员关系。"""
+        class Local:
+            def read_json(self):
+                return {"ids": [3, 1, 2]}
+
+            def send_json(self, code, payload):
+                return code, payload
+
+        with vt.txn() as db:
+            db.executemany("INSERT INTO server_groups(name) VALUES(?)", [("亚洲",), ("北美",), ("中转",)])
+            vt.set_server_groups(db, 1, [1, 3])
+        api = vt.Handler.api_groups
+        self.assertEqual(api(Local(), "POST", "/api/groups/order")[0], 200)
+        vt.init_db()
+        code, groups = api(Local(), "GET", "/api/groups")
+        self.assertEqual(code, 200)
+        self.assertEqual([(g["id"], g["servers"]) for g in groups], [(3, [1]), (1, [1]), (2, [])])
+
     def test_16_legacy_schema(self):
         """旧分钟表自动添加时长字段并保留旧数据"""
         with vt.txn() as db:

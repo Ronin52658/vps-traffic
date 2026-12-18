@@ -190,7 +190,12 @@ let loggedIn = false;
   const IV = {interval: 3, idle_interval: 60, site_name: "VPS 流量", theme: theme0, offline_notify: true, offline_after: 180};
 try { loggedIn = Number(localStorage.getItem(LS_KEY) || 0) > Date.now(); } catch (e) {}
 const keepLogin = on => { try { on ? localStorage.setItem(LS_KEY, String(Date.now() + 30 * 86400000)) : localStorage.removeItem(LS_KEY); } catch (e) {} };
-  let GR = null;
+  const GR = [
+    {id: 1, name: "亚洲", servers: S.filter(s => ["HK","JP","SG","KR"].includes(s.country)).map(s => s.id)},
+    {id: 2, name: "北美", servers: S.filter(s => s.country === "US").map(s => s.id)},
+    {id: 3, name: "欧洲", servers: S.filter(s => s.country === "DE").map(s => s.id)},
+    {id: 4, name: "中转", servers: S.filter(s => ["HK","SG"].includes(s.country)).map(s => s.id)}
+  ];
   const LT = [
     {id: 1, name: "1.1.1.1", kind: "icmp", host: "1.1.1.1", port: 0, interval: 60, base: 3},
     {id: 2, name: "8.8.8.8", kind: "icmp", host: "8.8.8.8", port: 0, interval: 60, base: 2},
@@ -254,7 +259,6 @@ const keepLogin = on => { try { on ? localStorage.setItem(LS_KEY, String(Date.no
       return R(200, {id: s.id, token: s.token});
     }
     // ---- 分组
-    if (GR === null) GR = [{id: 1, name: "亚洲", servers: S.slice(0, 2).map(x => x.id)}];
     if (path === "/api/groups" && method === "GET") return R(200, GR);
     if (path === "/api/groups" && method === "POST") {
       const n = String(body.name || "").trim(); if (!n || n.length > 20) return R(400, {error: "分组名称须为 1–20 个字符"});
