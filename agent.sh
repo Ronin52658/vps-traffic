@@ -222,17 +222,63 @@ lat_json() {
   printf ']'
 }
 
-save_state() {
-  printf '%s %s %s %s %s\n' "$ifc" "$last_rx" "$last_tx" "$pend_rx" "$pend_tx" > "$STATE.tmp" && mv "$STATE.tmp" "$STATE"
+# 状态头与待确认样本一起原子替换。先落盘再发送，确认丢失或重启时沿用原序号。
+# 首行保留旧版的五个字段，后续每行：序号 开始秒 结束秒 下行 上行。
+state_header() {
+  printf '%s %s %s 0 0 %s %s %s\n' "$ifc" "$last_rx" "$last_tx" "$stream" "$seq" "$sample_at"
 }
 
-# 读取上次状态：网卡 上次rx 上次tx 未送出rx 未送出tx
-s_ifc="" last_rx="" last_tx="" pend_rx=0 pend_tx=0
-[ -f "$STATE" ] && read -r s_ifc last_rx last_tx pend_rx pend_tx < "$STATE"
-# 状态文件损坏（例如断电）时不能带着非数字进算术：dash 会直接报错退出，systemd 重启后又读到同一个坏文件，无限循环
+queue_sample() {
+  seq=$((seq + 1))
+  {
+    state_header || return 1
+    if [ "$have_queue" = 1 ]; then
+      # 已经可能发出的前 128 条保持不变。长时间断网时，仅合并尚未发送的同一分钟样本。
+      awk 'NR==1 {next}
+        NF!=5 || /[^0-9 ]/ {next}
+        NR<=129 {print; next}
+        function flush() {if (n) printf "%s %s %s %.0f %.0f\n", n,a,b,r,t}
+        {if (n && int($3/60)==int(b/60) && $2==b && r+$4<54975581388800 && t+$5<54975581388800) {
+           b=$3; r+=$4; t+=$5; n=$1
+         } else {flush(); n=$1; a=$2; b=$3; r=$4; t=$5}}
+        END {flush()}' "$STATE" || return 1
+    fi
+    printf '%s %s %s %s %s\n' "$seq" "$sample_start" "$sample_at" "$d_rx" "$d_tx" || return 1
+  } > "$STATE.tmp" && mv "$STATE.tmp" "$STATE" || return 1
+  have_queue=1
+}
+
+pick_samples() {
+  # 上限与面板单次上报限制一致。保留 rx/tx 合计，旧版面板可以继续读取。
+  awk 'NR==1 {next}
+    {if (n>=128 || r+$4>54975581388800 || t+$5>54975581388800) exit
+     list=list (n?",":"") "[" $1 "," $2 "," $3 "," $4 "," $5 "]"
+     r+=$4; t+=$5; last=$1; n++}
+    END {if (!n) exit 1; printf "%d %.0f %.0f %s [%s]\n",n,r,t,last,list}' "$STATE"
+}
+
+ack_samples() {
+  { state_header && tail -n "+$((sent_count + 2))" "$STATE"; } > "$STATE.tmp" &&
+    mv "$STATE.tmp" "$STATE" || return 1
+  have_queue=1
+  [ "$sent_last" = "$seq" ] && have_queue=0
+  return 0
+}
+
 num_ok() { case "$1" in ''|*[!0-9]*) return 1 ;; esac; [ ${#1} -le 18 ]; }
-num_ok "$last_rx" && num_ok "$last_tx" || { last_rx="" last_tx=""; }
+s_ifc="" last_rx="" last_tx="" pend_rx=0 pend_tx=0 stream="" seq=0 sample_at=0 have_queue=0
+if [ -f "$STATE" ]; then
+  read -r s_ifc last_rx last_tx pend_rx pend_tx stream seq sample_at < "$STATE"
+fi
+num_ok "$last_rx" && num_ok "$last_tx" || { last_rx=""; last_tx=""; }
 num_ok "$pend_rx" && num_ok "$pend_tx" || { pend_rx=0 pend_tx=0; }
+if printf '%s' "$stream" | grep -Eq '^[0-9a-f]{32}$' && num_ok "$seq" && num_ok "$sample_at"; then
+  have_queue=1
+else
+  stream=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+  [ "${#stream}" = 32 ] || exit 1
+  seq=0 sample_at=0
+fi
 
 HOST=$(hostname 2>/dev/null | tr -cd 'A-Za-z0-9._-')
 # 版本号 = 本文件内容的 SHA256 前 12 位，面板据此标出需要更新的 Agent
@@ -257,7 +303,16 @@ while :; do
       if [ "$cur_tx" -ge "$last_tx" ]; then d_tx=$((cur_tx - last_tx)); else d_tx=$cur_tx; fi
     fi
     last_rx=$cur_rx last_tx=$cur_tx
-    pend_rx=$((pend_rx + d_rx)) pend_tx=$((pend_tx + d_tx))
+    d_rx=$((pend_rx + d_rx)) d_tx=$((pend_tx + d_tx))
+    pend_rx=0 pend_tx=0
+    sample_start=$sample_at
+    sample_at=$(date +%s)
+    [ "$sample_start" -gt 0 ] || sample_start=$sample_at
+    queue_sample || { echo "无法保存待上报流量" >&2; exit 1; }
+    batch=$(pick_samples) || { echo "无法读取待上报流量" >&2; exit 1; }
+    read -r sent_count sent_rx sent_tx sent_last samples <<EOF
+$batch
+EOF
     build_sys
     info=""
     if [ -z "$info_at" ] || [ $((up - info_at)) -ge 600 ] || [ "$up" -lt "$info_at" ]; then
@@ -266,9 +321,9 @@ while :; do
     fi
     lat_pick
     lat=$(lat_json)
-    body=$(printf '{"rx":%s,"tx":%s,"iface":"%s","hostname":"%s","agent":"%s","sys":%s%s%s}' "$pend_rx" "$pend_tx" "$(clean "$ifc")" "$HOST" "$VER" "$sys" "$info" "$lat")
-    if resp=$(post "$body"); then
-      pend_rx=0 pend_tx=0
+    body=$(printf '{"rx":%s,"tx":%s,"stream":"%s","samples":%s,"iface":"%s","hostname":"%s","agent":"%s","sys":%s%s%s}' "$sent_rx" "$sent_tx" "$stream" "$samples" "$(clean "$ifc")" "$HOST" "$VER" "$sys" "$info" "$lat")
+    if resp=$(post "$body") && printf '%s' "$resp" | grep -Eq '"ok":[[:space:]]*true'; then
+      ack_samples || { echo "无法更新上报状态" >&2; exit 1; }
       [ -n "$lat_files" ] && (cd "$LAT_DIR" && rm -f $lat_files)
       lat_files=""
       # 更新延迟探测目标（只接受安全字符；面板没带这个字段时保持不变）
@@ -280,7 +335,6 @@ while :; do
       n=$(printf '%s' "$resp" | sed -n 's/.*"interval": *\([0-9][0-9]*\).*/\1/p')
       if [ -n "$n" ] && [ "$n" -ge 1 ] && [ "$n" -le 300 ]; then INTERVAL=$n; fi
     fi
-    save_state
   else
     echo "找不到网卡 '$ifc'，请在 $CONF 设置 IFACE" >&2
   fi
