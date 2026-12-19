@@ -4,14 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>VPS 流量面板演示</title>
-<meta name="theme-color" content="#E4E9F0">
-<link rel="icon" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+DQogIDxkZWZzPg0KICAgIDxsaW5lYXJHcmFkaWVudCBpZD0iYmciIHgxPSIwIiB5MT0iMCIgeDI9IjAiIHkyPSIxIj4NCiAgICAgIDxzdG9wIG9mZnNldD0iMCIgc3RvcC1jb2xvcj0iIzJFM0E0QiIvPg0KICAgICAgPHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjMUEyMjJEIi8+DQogICAgPC9saW5lYXJHcmFkaWVudD4NCiAgPC9kZWZzPg0KICA8cmVjdCB3aWR0aD0iNjQiIGhlaWdodD0iNjQiIHJ4PSIxNSIgZmlsbD0idXJsKCNiZykiLz4NCiAgPCEtLSDkuIvooYzvvJrok53oibLlkJHkuIvnrq3lpLQgLS0+DQogIDxwYXRoIGQ9Ik0yMSAxM3YyNi41aC03LjVMMjUgNTJsMTEuNS0xMi41SDI5VjEzeiIgZmlsbD0iIzc4QTZGRiIgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoLTQgMCkiLz4NCiAgPCEtLSDkuIrooYzvvJrmqZnoibLlkJHkuIrnrq3lpLQgLS0+DQogIDxwYXRoIGQ9Ik00MyA1MVYyNC41aDcuNUwzOSAxMiAyNy41IDI0LjVIMzVWNTF6IiBmaWxsPSIjRkZBRTYyIiB0cmFuc2Zvcm09InRyYW5zbGF0ZSg0IDApIi8+DQo8L3N2Zz4NCg==" type="image/svg+xml">
+<meta name="theme-color" content="#0D1014">
+<link rel="icon" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+CiAgPHJlY3Qgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0IiByeD0iMTQiIGZpbGw9IiMxNzFiMjEiLz4KICA8cGF0aCBkPSJNOCA1MUwxNyA1MUwyMS4yNSAzNEwxMi4yNSAzNFogTTIxIDUxTDMwIDUxTDM2Ljc1IDI0TDI3Ljc1IDI0WiBNMzQgNTFMNDMgNTFMNTIuNSAxM0w0My41IDEzWiIgZmlsbD0iI2I4ZjQ1YyIvPgo8L3N2Zz4K" type="image/svg+xml">
 <meta name="apple-mobile-web-app-title" content="VPS 流量">
 <script>
 // 主题：system（跟随系统）/ light（白天）/ dark（夜间）。在页面绘制前就决定，避免闪一下白屏
 (function () {
-  var pref = "system";
-  try { pref = localStorage.getItem("vt-theme") || "system"; } catch (e) {}
+  var pref = "dark";
+  try { pref = localStorage.getItem("vt-theme") || "dark"; } catch (e) {}
   var mq = window.matchMedia ? matchMedia("(prefers-color-scheme: dark)") : null;
   var root = document.documentElement;
   function systemDark() {
@@ -24,7 +24,7 @@
     var dark = pref === "dark" || (pref === "system" && systemDark());
     root.setAttribute("data-mode", dark ? "dark" : "light");
     var m = document.querySelector('meta[name="theme-color"]');
-    if (m) m.setAttribute("content", dark ? "#1D2129" : "#E4E9F0");
+    if (m) m.setAttribute("content", dark ? "#0D1014" : "#f3f5f8");
   }
   window.__theme = {
     get: function () { return pref; },
@@ -38,113 +38,163 @@
 </script>
 <style>
 :root{
-  --bg:#E4E9F0; --hi:#FFFFFF; --lo:#BFC8D6; --ink:#1F2A37; --muted:#5D6B7C;
-  --rx:#3A6FE0; --tx:#E58B33; --danger:#D6453A; --ok:#2FA36B; --line:#D2D9E3;
-  --raise:7px 7px 16px var(--lo), -7px -7px 16px var(--hi);
-  --raise-sm:3px 3px 7px var(--lo), -3px -3px 7px var(--hi);
-  --inset:inset 4px 4px 8px var(--lo), inset -4px -4px 8px var(--hi);
-  --inset-sm:inset 2px 2px 4px var(--lo), inset -2px -2px 4px var(--hi);
-  color-scheme: light;
+  color-scheme:light;
+  --bg:#f3f5f8;--surface:#fff;--well:#f6f8fa;--hover:#eef1f6;--track:#e2e7ee;
+  --ink:#182129;--muted:#5f6c7d;--line:#dce2e9;--ok:#118359;--warn:#ac6200;--danger:#c33d49;
+  --rx:#397808;--tx:#7153d2;--blue:#287bbd;--accent:#c0f65f;--button:#203312;
+  --outline:inset 0 0 0 1px var(--line);
 }
-/* ---------- 夜间主题 ----------
-   深蓝灰底色，阴影收得更紧、更柔，避免暗色拟物常见的“脏”感；
-   强调色调亮一档，进度条和指示灯带一点微光，夜里看更清楚又不刺眼 */
 html[data-mode="dark"]{
-  --bg:#1D2129; --hi:#272C36; --lo:#12151B; --ink:#E3E8EF; --muted:#8E99A8;
-  --rx:#78A6FF; --tx:#FFAE62; --danger:#FF7B70; --ok:#4FD69C; --line:#2C323D;
-  --raise:6px 6px 14px var(--lo), -5px -5px 12px var(--hi), inset 0 1px 0 rgba(255,255,255,.035);
-  --raise-sm:3px 3px 7px var(--lo), -2px -2px 6px var(--hi), inset 0 1px 0 rgba(255,255,255,.03);
-  --inset:inset 4px 4px 9px var(--lo), inset -3px -3px 7px var(--hi);
-  --inset-sm:inset 2px 2px 5px var(--lo), inset -2px -2px 4px var(--hi);
-  color-scheme: dark;
+  color-scheme:dark;
+  --bg:#0d1014;--surface:#171b21;--well:#11151a;--hover:#20262e;--track:#2d343d;
+  --ink:#f0f3f7;--muted:#9ca8b8;--line:#2a3039;--ok:#54dda3;--warn:#fdb960;--danger:#ff7884;
+  --rx:#b8f45c;--tx:#b39aff;--blue:#77befb;--accent:#b8f45c;--button:#1c2a0b;
 }
-html[data-mode="dark"] body{
-  background:radial-gradient(1200px 600px at 15% -10%, #252B36 0%, transparent 60%),
-             radial-gradient(900px 500px at 100% 0%, #1F2530 0%, transparent 55%), var(--bg);
-  background-attachment:fixed;
-}
-html[data-mode="dark"] .btn.primary{box-shadow:var(--raise-sm),0 4px 14px color-mix(in srgb,var(--rx) 30%,transparent)}
-html[data-mode="dark"] .mini .lv0{box-shadow:0 0 6px color-mix(in srgb,var(--ok) 45%,transparent)}
-html[data-mode="dark"] .mini .lv1{box-shadow:0 0 6px color-mix(in srgb,var(--tx) 45%,transparent)}
-html[data-mode="dark"] .mini .lv2{box-shadow:0 0 6px color-mix(in srgb,var(--danger) 50%,transparent)}
-html[data-mode="dark"] .led.on{box-shadow:0 0 0 2px color-mix(in srgb,var(--ok) 22%,transparent),0 0 10px var(--ok)}
-html[data-mode="dark"] .flag img{filter:drop-shadow(0 1px 2px rgba(0,0,0,.5)) brightness(.92)}
-html[data-mode="dark"] .sheet{background:rgba(5,7,10,.55)}
-html[data-mode="dark"] .toast{background:#E3E8EF;color:#1D2129}
-html[data-mode="dark"] .meter .knob,html[data-mode="dark"] .mini .knob{background:var(--hi)}
-html[data-mode="dark"] svg.line path[fill="none"]{filter:drop-shadow(0 0 3px rgba(120,166,255,.18))}
 *{box-sizing:border-box}
 :root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
 html{scroll-padding-top:env(safe-area-inset-top,0px)}
-.demo-note{font-size:13px;color:var(--muted);border-radius:14px;box-shadow:var(--inset-sm);padding:10px 14px;margin:0 0 18px}
+.demo-note{font-size:12px;color:var(--muted);text-align:center;margin:24px auto 0}
+.demo-label{font-size:11px;font-weight:500;letter-spacing:0;border:1px solid var(--line);border-radius:5px;color:var(--muted);padding:2px 6px;white-space:nowrap}
 html,body{margin:0;background:var(--bg);color:var(--ink)}
 body{
-  font-family:"PingFang SC","HarmonyOS Sans SC","Noto Sans SC","Microsoft YaHei",system-ui,-apple-system,sans-serif;
-  font-size:15px;line-height:1.55;
+  font-family:Inter,"Segoe UI","PingFang SC","HarmonyOS Sans SC","Microsoft YaHei",system-ui,sans-serif;
+  font-size:14px;line-height:1.55;-webkit-font-smoothing:antialiased;
   padding:0 env(safe-area-inset-right,0px) 0 env(safe-area-inset-left,0px);
 }
 .num{font-variant-numeric:tabular-nums;font-feature-settings:"tnum"}
 button,input,select{font:inherit;color:inherit}
 button{cursor:pointer}
 :focus-visible{outline:2px solid var(--rx);outline-offset:3px}
-.wrap{max-width:1360px;margin:0 auto;padding:22px 18px 60px}
-
-/* ---------- 基础控件：凸起 / 凹陷 ---------- */
-.btn{border:0;background:var(--bg);border-radius:12px;padding:9px 16px;box-shadow:var(--raise-sm);transition:box-shadow .12s}
-.btn:active{box-shadow:var(--inset-sm)}
-.btn.primary{background:linear-gradient(145deg,var(--rx),color-mix(in srgb,var(--rx) 72%,#000));color:#fff;font-weight:600}
+.wrap{max-width:1460px;margin:auto;padding:0 clamp(16px,3.6vw,60px) 50px}
+.icon{width:17px;height:17px;display:inline-block;vertical-align:-3px;flex:none;stroke:currentColor;fill:none;stroke-linecap:round;stroke-linejoin:round;stroke-width:1.75}
+.btn,.chip{background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:8px 14px;font-size:13px;font-weight:550;transition:background .15s,border-color .15s}
+.btn:hover,.chip:hover{background:var(--hover);border-color:var(--muted)}
+.btn.primary,.grp-bar button.on{background:var(--accent);color:var(--button);border-color:transparent;font-weight:650}
+.btn.primary:hover{filter:brightness(.93)}
 .btn.danger{color:var(--danger)}
 .btn:disabled{opacity:.5;cursor:default}
-.well{background:var(--bg);border-radius:14px;box-shadow:var(--inset)}
-.card{background:var(--bg);border-radius:18px;box-shadow:var(--raise);padding:16px}
-input,select{border:0;background:var(--bg);border-radius:10px;padding:10px 12px;box-shadow:var(--inset-sm);width:100%;color:var(--ink)}
+.well,.order-row,.lat-row,.checks label,pre.cmd,.badge{background:var(--well);border:1px solid var(--line);border-radius:9px}
+.card,.row,.tile,.lat-card{background:var(--surface);border-radius:14px;border:1px solid var(--line);min-width:0}
+.card{padding:18px}
+input,select{border:1px solid var(--line);background:var(--well);border-radius:8px;padding:9px 11px;width:100%;min-width:0;color:var(--ink)}
 input[type=file]{padding:8px}
-label{display:grid;gap:6px;font-size:13px;color:var(--muted)}
+label{display:grid;gap:6px;font-size:13px;color:var(--muted);min-width:0}
 .hint{font-size:12.5px;color:var(--muted);margin:0}
 .err{color:var(--danger);font-size:13px;min-height:18px;margin:0}
 .actions{display:flex;gap:10px;flex-wrap:wrap}
-
-/* LED 状态灯 */
-.led{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:9px;vertical-align:1px;background:var(--lo);box-shadow:var(--inset-sm)}
-.led.on{background:var(--ok);box-shadow:0 0 0 2px color-mix(in srgb,var(--ok) 25%,transparent),0 0 8px var(--ok)}
-
-/* ---------- 顶部 ---------- */
-header{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;margin:6px 0 26px;flex-wrap:wrap}
-header h1{font-size:30px;line-height:1.1;margin:0;font-weight:700;letter-spacing:.03em}
-header .sub{color:var(--muted);font-size:13px;margin-top:8px}
-.legend{display:flex;gap:16px;font-size:12.5px;color:var(--muted);margin:0 4px 16px;flex-wrap:wrap}
-.legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px;vertical-align:-1px}
-.legend .knob{width:12px;height:12px;border-radius:50%;background:var(--bg);box-shadow:1px 1px 3px var(--lo),-1px -1px 3px var(--hi),inset 0 0 0 3px var(--bg),inset 0 0 0 4.5px var(--ink);vertical-align:-2px}
-
-/* ---------- 服务器卡片 ---------- */
-.list{display:grid;gap:22px;grid-template-columns:repeat(auto-fill,minmax(310px,1fr))}
-/* 顶部汇总 */
-.tiles{display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));margin:0 0 22px}
-.tile{padding:14px 16px;border-radius:16px;background:var(--bg);box-shadow:var(--raise-sm)}
-.tile small{display:block;color:var(--muted);font-size:12px;margin-bottom:4px}
-.tile strong{font-size:22px;font-weight:700;letter-spacing:.01em}
-.tile em{font-style:normal;font-size:12.5px;color:var(--muted);margin-left:4px;font-weight:500}
-.tile .sub{font-size:12px;color:var(--muted);margin-top:2px;white-space:nowrap}
-/* 卡片内资源格 */
-.res{display:grid;grid-template-columns:1fr 1fr;gap:12px 18px;margin:14px 0 12px}
-.res .k{display:flex;justify-content:space-between;align-items:baseline;font-size:13px}
-.res .k b{font-weight:650}
-.res .k .lbl{color:var(--muted)}
-.res .v{font-size:12px;color:var(--muted);margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.mini{position:relative;height:9px;border-radius:5px;margin-top:6px;background:var(--bg);box-shadow:var(--inset-sm)}
-.mini span{position:absolute;left:2px;top:2px;bottom:2px;border-radius:3px;max-width:calc(100% - 4px)}
-.mini .knob{position:absolute;top:50%;width:11px;height:11px;margin:-5.5px 0 0 -5.5px;border-radius:50%;background:var(--bg);box-shadow:1px 1px 3px var(--lo),-1px -1px 3px var(--hi),inset 0 0 0 3px var(--bg),inset 0 0 0 4.5px var(--ink)}
-.lv0{background:var(--ok)} .lv1{background:var(--tx)} .lv2{background:var(--danger)}
-.chiprow{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
-.tag{font-size:11.5px;color:var(--muted);padding:2px 9px;border-radius:8px;box-shadow:var(--inset-sm);white-space:nowrap}
-.tag.warn{color:var(--tx);font-weight:600}
-.flag{display:inline-flex;align-items:center}
-.flag img{height:18px;width:auto;display:block;filter:drop-shadow(0 1px 1px rgba(0,0,0,.25))}
-.flag .cc{font-size:11px;font-weight:650;color:var(--muted);padding:1px 6px;border-radius:6px;box-shadow:var(--inset-sm)}
-.trio{display:grid;grid-template-columns:1fr 1fr;gap:10px}
-.trio .well{padding:8px 12px;font-size:12.5px;line-height:1.6;border-radius:12px;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-.trio small{display:block;font-size:11px;color:var(--muted)}
-.trio .r{color:var(--rx)} .trio .t{color:var(--tx)}
+.led{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:7px;vertical-align:2px;background:var(--danger)}
+.led.on{background:var(--ok)}
+/* 顶栏 */
+header,.brand,.header-tools,.headline,.toolbar,.row-head,.server-id,.tile-title,.live-speed,.transfer,.status{display:flex;align-items:center}
+header,.headline,.toolbar,.row-head,.transfer{justify-content:space-between;gap:12px}
+header{min-height:80px;border-bottom:1px solid var(--line);margin-bottom:22px;padding:14px 0}
+.brand{gap:12px;min-width:0}
+.brand h1{font-size:22px;line-height:1.3;margin:0;letter-spacing:-.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.logo{flex:none;display:flex;align-items:end;gap:3px;transform:skew(-15deg);padding:0 3px}
+.logo i{background:var(--rx);width:7px;height:14px;border-radius:1.5px}
+.logo i:nth-child(2){height:22px}
+.logo i:nth-child(3){height:30px}
+.header-tools{gap:10px;flex:none}
+.header-tools .icon{margin-right:7px}
+.sync{font-size:12px;color:var(--muted);margin-right:12px}
+.sync .led{vertical-align:1px}
+.sync.failed{color:var(--danger)}
+/* 总览 */
+.dashboard{display:grid;grid-template-columns:minmax(0,1.23fr) minmax(0,1fr);gap:16px}
+.traffic{padding:17px 22px 14px;display:flex;flex-direction:column}
+.headline h2{font-size:16px;display:flex;align-items:center;gap:9px;min-width:0;margin:0;white-space:nowrap}
+.headline h2 .icon{color:var(--rx);width:20px;height:20px}
+#scope{color:var(--muted);font-size:12px;font-weight:400;text-overflow:ellipsis;overflow:hidden}
+.live-speed{gap:clamp(18px,3vw,50px);margin:9px 0 15px}
+.live-speed div{display:flex;gap:9px;align-items:baseline;white-space:nowrap}
+.live-speed span{font-size:12px}
+.tile-title,.tile small,.sub{font-size:12px;color:var(--muted)}
+.live-speed .icon,.transfer .icon,.sub .icon{width:15px;height:15px;margin-right:3px;stroke-width:2.2}
+.rx{color:var(--rx)}.tx{color:var(--tx)}
+.live-speed strong,.tile strong{font-size:27px;line-height:1.25;font-weight:600;letter-spacing:-.6px}
+em.unit,.tile em{font:500 13px/1.3 "Segoe UI",sans-serif;color:var(--muted);margin-left:5px;letter-spacing:0}
+.plot{position:relative;flex:1;min-height:142px;display:grid;place-items:center;color:var(--muted);font-size:12px;touch-action:pan-y}
+.plot-area{position:absolute;inset:6px 2px 24px 64px}
+.plot-area svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+.gridline{position:absolute;width:100%;border-top:1px dashed var(--line)}
+.gridline span,.xaxis span{position:absolute;font-size:11px;white-space:nowrap}
+.gridline span{right:calc(100% + 10px);transform:translateY(-55%)}
+.xaxis{position:absolute;display:flex;justify-content:space-between;left:0;right:0;bottom:-23px}
+.xaxis span{position:static}
+.crosshair{position:absolute;top:0;bottom:0;width:1px;background:var(--muted);pointer-events:none}
+.crosshair span{position:absolute;top:0;left:8px;background:var(--well);color:var(--ink);font-size:12px;white-space:nowrap;padding:8px 12px;border-radius:8px;border:1px solid var(--line);box-shadow:0 4px 16px #0002}
+.crosshair.flip span{left:auto;right:8px}
+.tiles{display:grid;gap:14px;grid-template-columns:repeat(2,minmax(0,1fr))}
+.tile{position:relative;padding:16px 18px;display:flex;flex-direction:column;justify-content:space-between;gap:6px}
+.tile-title{gap:8px;font-size:13px}
+.tile-title .icon{color:var(--muted)}
+.tile strong{display:block;white-space:nowrap}
+.tile .sub{display:flex;align-items:center;gap:12px;flex-wrap:wrap;line-height:1.35}
+.tile .sub i{font-style:normal;white-space:nowrap}
+.tile .offline{color:var(--danger)}
+.tile .split{display:flex;height:5px;border-radius:3px;overflow:hidden;background:var(--track);gap:2px;margin:3px 0}
+.tile .split i{border-radius:2px}
+.tile .meter-label{display:flex;align-items:baseline;gap:6px}
+.gauge{width:62px;height:62px;position:absolute;right:16px;top:50%;transform:translateY(-42%);display:grid;place-items:center;font-size:12px;font-weight:600}
+.gauge svg{position:absolute;inset:0;transform:rotate(-90deg);width:100%;height:100%}
+/* 服务器与分组 */
+.toolbar{margin:26px 0 15px}
+.toolbar .grp-bar{min-width:0;padding:0;background:none;box-shadow:none;border:0;gap:5px;scrollbar-width:thin}
+.toolbar .grp-bar button{flex:none;padding:7px 13px}
+.toolbar .grp-bar button small{margin-left:7px;font-size:11px;opacity:.8}
+.toolbar .grp-bar button:not(.on):hover{background:var(--hover);color:var(--ink)}
+.toolbar .grp-bar button.on{background:var(--accent);color:var(--button)}
+#groupBar[hidden]{display:none}
+.tools{margin-left:auto;display:flex;gap:10px;align-items:center}
+.search{position:relative;display:flex;align-items:center}
+.search input{width:202px;font-size:13px;background:var(--surface);padding:7px 9px 7px 35px;height:36px}
+.search .icon{position:absolute;left:11px}
+.search input::placeholder{color:var(--muted)}
+.list{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+.list .empty{grid-column:1/-1}
+.row{display:flex;flex-direction:column;text-align:left;padding:18px 20px 14px;width:100%;gap:15px;transition:border-color .15s}
+.row:hover{border-color:color-mix(in srgb,var(--rx) 58%,var(--line))}
+.row-head{align-items:flex-start}
+.server-id{gap:10px;min-width:0}
+.name{font-weight:650;font-size:16px;letter-spacing:.1px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.flag{display:inline-flex;align-items:center;flex:none}
+.flag img{height:16px;width:23px;object-fit:cover;border-radius:3px;display:block}
+.flag .cc{font-size:11px;color:var(--muted)}
+.flag:empty{display:none}
+.identity{min-width:0}
+.machine{font-size:12px;color:var(--muted);margin-top:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.status{white-space:nowrap;color:var(--ok);font-size:12px;gap:6px;margin-top:2px}
+.status .led{margin:0}
+.offline .status,.offline .name{color:var(--danger)}
+.warn{font-size:11px;color:var(--warn);margin-left:6px}
+.res{display:grid;grid-template-columns:minmax(0,.86fr) repeat(2,minmax(0,1.07fr));gap:15px}
+.k{display:flex;justify-content:space-between;align-items:baseline;gap:4px;font-size:12px;color:var(--muted);white-space:nowrap}
+.k b{font-size:13px;font-weight:600;color:var(--ink)}
+.v{font-size:11px;color:var(--muted);margin-top:5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mini{position:relative;height:5px;border-radius:6px;background:var(--track);margin-top:6px}
+.mini span{position:absolute;left:0;top:0;bottom:0;border-radius:6px;max-width:100%}
+.lv0{background:var(--rx)}.lv1{background:var(--warn)}.lv2{background:var(--danger)}
+.res .lv0{background:var(--blue)}
+.res>div:nth-child(2) .lv0{background:var(--tx)}
+.res>div:nth-child(3) .lv0{background:var(--ok)}
+.quota .mini{height:7px;margin:8px 0}
+.quota b{font-weight:600}.subtle{font-weight:400;color:var(--muted)}.res .v{white-space:pre}
+.res>div{min-width:0}
+.res .k{flex-wrap:wrap;gap:0 3px}
+.quota .sub{font-size:11.5px;display:flex;justify-content:space-between;gap:5px;flex-wrap:wrap}
+.transfer{border-top:1px solid var(--line);padding-top:11px;gap:8px;font-size:13px;margin-top:auto}
+.transfer>div{white-space:nowrap}
+.transfer b{font-weight:600}
+.transfer small{font-size:11px;color:var(--muted);margin-left:5px}
+.transfer .icon{margin-right:4px}
+.list.compact{grid-template-columns:1fr;gap:8px}
+.compact .row{display:grid;align-items:center;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr) minmax(0,1fr) auto;gap:24px;padding:13px 18px}
+.compact .row-head,.compact .transfer{flex-direction:column;gap:3px;align-items:flex-start}
+.compact .transfer{border:0;margin:0;padding:0;min-width:126px}
+.compact .machine:not(:has(.warn)),.compact .transfer small{display:none}
+.compact .identity,.compact .server-id{max-width:100%}
+.compact .res{gap:12px}
+.compact .quota .sub{font-size:11px}
 /* 详情：信息格 */
 .info{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:12px}
 .mount-list{display:grid;gap:12px;margin-top:14px}
@@ -165,42 +215,40 @@ header .sub{color:var(--muted);font-size:13px;margin-top:8px}
 .lgd{display:flex;gap:12px;flex-wrap:wrap;font-size:11.5px;color:var(--muted);margin-top:6px}
 .lgd i{display:inline-block;width:10px;height:3px;border-radius:2px;margin-right:5px;vertical-align:3px}
 svg.line{width:100%;height:auto;display:block;touch-action:pan-y}
-.row{display:block;width:100%;text-align:left;border:0;background:var(--bg);border-radius:20px;padding:18px 20px;box-shadow:var(--raise);transition:box-shadow .15s}
-.row:active{box-shadow:var(--inset)}
-.row-head{display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap}
-.name{font-weight:650;font-size:16.5px}
-.rates{font-size:13px;color:var(--muted)}
-.rates b{font-weight:600}
-.rates .r{color:var(--rx)} .rates .t{color:var(--tx)}
 
-/* 用量表：凹槽 + 凸起填充 + 时间旋钮 */
-.meter{position:relative;height:18px;border-radius:9px;margin:14px 0 10px;background:var(--bg);box-shadow:var(--inset)}
-.meter .fill{position:absolute;left:4px;top:4px;bottom:4px;right:4px;display:flex;border-radius:6px;overflow:hidden}
-.meter .fill span{height:100%;box-shadow:inset 0 1px 0 rgba(255,255,255,.35)}
-.meter .tick{position:absolute;top:3px;bottom:3px;width:2px;border-radius:1px;background:var(--lo)}
-.meter .knob{position:absolute;top:50%;width:16px;height:16px;margin:-8px 0 0 -8px;border-radius:50%;background:var(--bg);box-shadow:2px 2px 5px var(--lo),-2px -2px 5px var(--hi),inset 0 0 0 4px var(--bg),inset 0 0 0 6px var(--ink)}
-.meter.over{box-shadow:var(--inset),0 0 0 2px var(--danger)}
+/* 流量配额和周期时间标记 */
+.meter{position:relative;height:9px;border-radius:6px;margin:17px 0 11px;background:var(--track)}
+.meter .fill{position:absolute;inset:0;display:flex;border-radius:6px;overflow:hidden}
+.meter .fill span{height:100%}
+.meter .tick{position:absolute;top:0;bottom:0;width:2px;background:var(--surface)}
+.meter .knob,.mini .knob{position:absolute;top:50%;width:3px;height:13px;transform:translate(-50%,-50%);background:var(--ink);box-shadow:0 0 0 1.5px var(--surface);border-radius:2px}
+.meter.over{outline:2px solid var(--danger)}
 .meta{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;font-size:13px;color:var(--muted)}
 .meta .used{color:var(--ink);font-weight:650}
 .pace-hot{color:var(--danger);font-weight:600}
 .empty{padding:40px 20px;text-align:center;color:var(--muted)}
 
 /* ---------- 侧滑面板 ---------- */
-.sheet{position:fixed;inset:0;background:rgba(20,26,34,.35);display:none;z-index:10}
+.sheet{position:fixed;inset:0;background:rgba(5,8,12,.55);backdrop-filter:blur(3px);display:none;z-index:10}
 .sheet.open{display:block}
 .panel{position:absolute;right:0;top:0;bottom:0;width:min(660px,100%);background:var(--bg);overflow-y:auto;
   padding:calc(env(safe-area-inset-top,0px) + 20px) 20px calc(env(safe-area-inset-bottom,0px) + 40px);
   box-shadow:-10px 0 30px rgba(0,0,0,.18);animation:slide .22s ease-out}
 @keyframes slide{from{transform:translateX(24px);opacity:.6}to{transform:none;opacity:1}}
 @media (prefers-reduced-motion:reduce){.panel{animation:none}}
-.panel-top{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:8px}
-.panel h2{margin:0;font-size:22px}
+.panel-top{padding-bottom:12px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:8px}
+.panel h2{margin:0;font-size:22px;overflow-wrap:anywhere}.panel-top .btn{flex:none}
 .panel .card + .card{margin-top:18px}
 
-/* 分段选择：凹槽里一个凸起滑块 */
-.seg{display:flex;gap:4px;padding:5px;border-radius:14px;background:var(--bg);box-shadow:var(--inset);overflow-x:auto}
-.seg button{flex:1 0 auto;border:0;background:transparent;border-radius:10px;padding:7px 12px;font-size:13.5px;color:var(--muted);white-space:nowrap}
-.seg button.on{background:var(--bg);color:var(--ink);font-weight:600;box-shadow:var(--raise-sm)}
+/* 分段选择 */
+.seg{display:flex;gap:3px;padding:3px;border-radius:9px;background:var(--well);box-shadow:var(--outline);overflow-x:auto}
+.seg button{flex:1 0 auto;border:0;background:transparent;border-radius:6px;padding:7px 12px;font-size:13px;color:var(--muted);white-space:nowrap}
+.seg button:hover{color:var(--ink)}
+.seg button.on,.chip.on,.lat-tools .btn.on{background:var(--hover);color:var(--rx);font-weight:600}
+#period,.layout{flex:none}
+#period button{padding:4px 10px;font-size:12px}
+.layout button{padding:6px 10px;display:grid;place-items:center}
+.layout button.on{color:var(--ink)}
 .tabs{margin:20px 0}
 
 .stats{display:grid;grid-template-columns:repeat(2,1fr);gap:14px;margin:4px 0 4px}
@@ -212,15 +260,14 @@ svg.line{width:100%;height:auto;display:block;touch-action:pan-y}
 .chart-well{padding:10px 8px 4px}
 svg.chart{width:100%;height:auto;display:block}
 svg.chart rect.hit{fill:transparent;cursor:pointer}
-svg.chart rect.hit:hover{fill:color-mix(in srgb,var(--lo) 40%,transparent)}
+svg.chart rect.hit:hover{fill:color-mix(in srgb,var(--muted) 18%,transparent)}
 svg.chart .bar,svg.chart text{pointer-events:none}
 
 /* 日期区间 */
 .range-row{display:grid;grid-template-columns:1fr auto 1fr;gap:10px;align-items:end}
 .range-row .to{padding-bottom:10px;color:var(--muted)}
 .chips{display:flex;gap:10px;flex-wrap:wrap;margin:14px 0}
-.chip{border:0;background:var(--bg);border-radius:20px;padding:6px 13px;font-size:13px;box-shadow:var(--raise-sm)}
-.chip:active,.chip.on{box-shadow:var(--inset-sm);color:var(--rx)}
+.chip{padding:6px 13px}
 
 /* 表格 */
 .table-wrap{overflow-x:auto;padding:4px}
@@ -230,20 +277,20 @@ th:first-child,td:first-child{text-align:left;white-space:normal;min-width:140px
 th{color:var(--muted);font-weight:500}
 tr.current td,tr.total td{font-weight:650}
 tr.total td{border-bottom:0}
-.badge{white-space:nowrap;display:inline-block;font-size:11px;padding:1px 7px;border-radius:6px;color:var(--muted);box-shadow:var(--inset-sm);margin-left:6px}
+.badge{white-space:nowrap;display:inline-block;font-size:11px;padding:1px 7px;border-radius:6px;color:var(--muted);margin-left:6px}
 
 form{display:grid;gap:14px}
 .grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px}
 details.alt{margin-top:12px}
 details.alt summary{cursor:pointer;color:var(--muted);font-size:13.5px;padding:4px 0}
 details.alt[open] summary{margin-bottom:6px}
-pre.cmd{user-select:all;-webkit-user-select:all;border-radius:12px;box-shadow:var(--inset-sm);padding:12px;white-space:pre-wrap;word-break:break-all;font-size:12px;margin:8px 0 12px}
+pre.cmd{user-select:all;-webkit-user-select:all;border-radius:12px;padding:12px;white-space:pre-wrap;word-break:break-all;font-size:12px;margin:8px 0 12px}
 h3{font-size:15px;margin:0 0 6px}
 .order{display:grid;gap:10px}
-.order-row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px 8px 8px 14px;border-radius:12px;box-shadow:var(--inset-sm)}
+.order-row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px 8px 8px 14px;border-radius:12px}
 .order-name{display:flex;align-items:center;gap:8px;min-width:0}
 .sortable{grid-template-columns:minmax(0,1fr)}
-.sortable .order-row{min-width:0;padding-left:6px;gap:6px;user-select:none;background:var(--bg)}
+.sortable .order-row{min-width:0;padding-left:6px;gap:6px;user-select:none;background:var(--well)}
 .sortable .order-name{flex:1}
 .order-grip{flex:none;width:28px;height:34px;touch-action:none;color:var(--muted);display:grid;place-items:center}
 .order-grip::before{content:"";width:12px;height:18px;background:radial-gradient(circle,currentColor 1.6px,transparent 1.8px) 0 0/6px 6px}
@@ -253,7 +300,7 @@ h3{font-size:15px;margin:0 0 6px}
 .sortable .order-name img{pointer-events:none}
 .sortable.sorting{cursor:grabbing}
 .sortable.sorting .order-row{pointer-events:none}
-.sortable.sorting .dragging{z-index:1;box-shadow:var(--raise);outline:2px solid var(--rx);outline-offset:-1px}
+.sortable.sorting .dragging{z-index:1;box-shadow:0 6px 18px #0003;outline:2px solid var(--rx);outline-offset:-1px}
 .sortable[aria-busy=true]{cursor:progress}
 @media (prefers-reduced-motion:no-preference){
   .sortable.sorting .order-row:not(.dragging){transition:transform .13s ease-out}
@@ -271,51 +318,183 @@ h3{font-size:15px;margin:0 0 6px}
 .group-info{flex:1;min-width:0}
 .group-info b,.group-info small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .group-info small{color:var(--muted);font-size:12px}
-.grp-bar{margin:0 0 18px;flex-wrap:wrap}
-.grp-bar[hidden]{display:none}   /* .seg 的 display:flex 会盖过 hidden 属性 */
-.grp-bar button{flex:0 0 auto}
-.grp-bar button small{color:var(--muted);font-weight:400;margin-left:4px}
-
 /* 延迟监测 */
 .lat-bar{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-top:4px}
 .lat-bar .seg{flex:1 1 auto;flex-wrap:wrap}
 .lat-bar .seg button{padding:7px 10px}
 .lat-cards{display:grid;grid-template-columns:repeat(2,1fr);gap:14px;margin:18px 0}
-.lat-card{position:relative;text-align:left;border:0;background:var(--bg);border-radius:14px;box-shadow:var(--raise-sm);padding:12px 14px 12px 22px;cursor:pointer;min-width:0}
+.lat-card{position:relative;text-align:left;padding:12px 14px 12px 22px;cursor:pointer;min-width:0}
 .lat-card i.c{position:absolute;left:10px;top:13px;bottom:13px;width:4px;border-radius:3px}
 .lat-card b{display:block;font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding-right:22px}
 .lat-card .v{font-size:13px;color:var(--muted);margin-top:4px}
 .lat-card .v.bad{color:var(--danger)}
 .lat-card .tip{position:absolute;right:12px;top:10px;color:var(--muted);font-size:13px}
-.lat-card.off{box-shadow:var(--inset-sm);opacity:.5}
+.lat-card.off{opacity:.5}
 .lat-tools{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:12px}
-.lat-tools .btn.on{box-shadow:var(--inset-sm);color:var(--rx);font-weight:600}
+.lat-tools .btn.on{color:var(--rx);font-weight:600}
 .lat-tip{font-size:12.5px;color:var(--muted);min-height:18px;margin-top:6px;line-height:1.7}
 .lat-tip span{white-space:nowrap;margin-right:12px}
 .lat-tip i,.lgd i.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:5px;vertical-align:0}
-.lat-row{display:grid;grid-template-columns:1fr auto;gap:10px;align-items:center;padding:10px 10px 10px 14px;border-radius:12px;box-shadow:var(--inset-sm)}
+.lat-row{display:grid;grid-template-columns:1fr auto;gap:10px;align-items:center;padding:10px 10px 10px 14px;border-radius:12px}
 .lat-row .t{min-width:0}
 .lat-row .t b{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .lat-row .t small{display:block;color:var(--muted);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .checks{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px;max-height:260px;overflow:auto;padding:4px}
-.checks label{display:flex;align-items:center;gap:8px;flex-direction:row;color:var(--ink);font-size:13.5px;padding:6px 10px;border-radius:10px;box-shadow:var(--inset-sm);cursor:pointer}
+.checks label{display:flex;align-items:center;gap:8px;flex-direction:row;color:var(--ink);font-size:13.5px;padding:6px 10px;border-radius:10px;cursor:pointer}
 .checks input{width:auto;box-shadow:none;margin:0;accent-color:var(--rx)}
 @media (max-width:420px){.lat-cards{grid-template-columns:1fr}}
 
 /* 登录 */
-.login{max-width:340px;margin:16vh auto;padding:0 18px}
-.login .card{padding:26px}
-.login h1{font-size:28px;margin:0 0 6px}
+.login{max-width:422px;margin:clamp(60px,16vh,200px) auto;padding:0 18px}
+.login .card{padding:32px;box-shadow:0 16px 48px #0002}
+.login .brand{margin-bottom:14px}
+.err:empty{display:none}
+.login .btn{margin-top:8px}
 .toast{position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom,0px) + 22px);transform:translateX(-50%);
   background:var(--ink);color:var(--bg);padding:9px 18px;border-radius:12px;font-size:14px;z-index:20;display:none}
-@media (max-width:420px){.wrap{padding:18px 14px 50px}.row{padding:16px}.grid2{grid-template-columns:1fr}.tile strong{font-size:19px}}
+
+/* 自适应布局 */
+@media(max-width:1190px){
+  .wrap{padding-inline:22px}
+  .row{padding:16px;gap:13px}
+  .tile{padding:15px}
+  .gauge{width:52px;height:52px;right:12px;font-size:11px}
+  .tile .sub{gap:6px}
+  .transfer small{display:block;margin-left:19px}
+  .res{gap:12px}
+  .dashboard{grid-template-columns:minmax(0,1.12fr) minmax(0,1fr)}
+}
+@media(max-width:1040px){
+  .list{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .dashboard{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px}
+  .tiles{gap:10px}
+  .tile strong,.live-speed strong{font-size:23px}
+  .tile{padding:12px}
+  .traffic{padding:14px}
+  .live-speed div{display:block}
+  .live-speed strong{display:block}
+  .compact .row{grid-template-columns:minmax(0,1fr) minmax(0,1.6fr) minmax(0,1.3fr);gap:16px}
+  .compact .transfer{flex-direction:row;grid-column:1/-1;border-top:1px solid var(--line);padding-top:9px}
+  .compact .transfer small{display:inline}
+}
+@media(max-width:900px){
+  .dashboard{grid-template-columns:minmax(0,1fr)}
+  .tiles{grid-template-columns:repeat(4,minmax(0,1fr))}
+  .tile{gap:5px}
+  .tile .sub{font-size:11px}
+  .gauge{width:44px;height:44px;right:9px}
+  .traffic{padding:14px 18px}
+  .live-speed div{display:flex;flex-wrap:wrap}
+  .toolbar{margin-top:20px}
+  .tools .search input{width:145px}
+  .compact .row{grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);gap:10px 22px}
+  .compact .transfer{grid-column:auto;border:0;flex-direction:column;padding:0}
+  .compact .row-head{align-items:center;flex-direction:row}
+  .compact .row-head,.compact .transfer{grid-column:1}
+  .compact .quota,.compact .res{grid-column:2}
+  .compact .res{grid-row:1}
+}
+@media(max-width:760px){
+  .wrap{padding-inline:14px}
+  header{min-height:66px;margin-bottom:14px}
+  .brand{gap:9px}
+  .brand h1{font-size:19px}
+  .logo{gap:2px}
+  .logo i{width:6px;height:11px}
+  .logo i:nth-child(2){height:18px}
+  .logo i:nth-child(3){height:25px}
+  .header-tools{gap:6px}
+  .header-tools .btn{padding:7px 10px}
+  .sync{display:none}
+  .sync.failed{display:block;font-size:11px;margin-right:2px}
+  .tiles{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .tile{padding:12px 14px}
+  .gauge{width:50px;height:50px;right:12px}
+  .toolbar{flex-direction:column-reverse;align-items:stretch;gap:10px;margin:16px 0 12px}
+  .toolbar .grp-bar button{padding:6px 11px}
+  .tools{margin-left:0}
+  .search,.tools .search input{flex:1;width:100%}
+  .list{gap:12px}
+  .panel{padding-inline:14px}
+  .card{padding:14px}
+  .info{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  .stats,.grid2,.range-row{gap:8px}
+  .stats>div{min-width:0;overflow-wrap:anywhere}
+  .stats strong{font-size:16px}
+}
+@media(max-width:705px){
+  .list{grid-template-columns:minmax(0,1fr)}
+  .compact .row{display:flex;gap:7px;padding:12px;align-items:stretch}
+  .compact .res .v,.compact .quota .sub,.compact .transfer small{display:none}
+  .compact .transfer{flex-direction:row}
+  .compact .quota .mini{height:4px;margin:3px 0}
+  .compact .name{font-size:14px}
+  .compact .k b{font-size:12px}
+  .transfer small{display:inline}
+  .res{gap:11px}
+}
+@media(max-width:540px){
+  .header-tools .btn{font-size:12px}
+  .header-tools .icon{margin-right:5px;width:15px;height:15px}
+  .headline h2{font-size:14px;gap:6px}
+  .headline h2 .icon{display:none}
+  #scope{font-size:11px;max-width:18vw}
+  .traffic{padding:12px 14px}
+  .live-speed{margin:8px 0 12px;gap:15px}
+  .live-speed div{flex:1;display:block}
+  .live-speed strong{display:block}
+  .plot{min-height:128px}
+  .plot-area{left:57px}
+  .gridline span,.xaxis span{font-size:10px}
+  .gridline span{right:calc(100% + 6px)}
+  .xaxis span:nth-child(even){display:none}
+  .tile{gap:4px;padding:11px 12px}
+  .tile-title{gap:5px;font-size:12px}
+  .tile-title .icon{width:15px;height:15px}
+  .tile strong{font-size:21px}
+  .tile .sub{gap:3px 6px;font-size:10.5px}
+  .tile .sub .icon{margin-right:0;width:12px}
+  .gauge{width:43px;height:43px;right:9px;font-size:10px}
+  .tile em{font-size:11px;margin-left:3px}
+  .grid2{grid-template-columns:1fr}
+  .panel h2{font-size:18px}
+  .panel .card{padding:12px}
+  .seg.tabs button{padding:7px 9px}
+  .range-row input{padding:7px 4px;font-size:12px}
+}
+@media(max-width:400px){
+  .wrap{padding-inline:10px}
+  .row{padding:13px}
+  .transfer small{display:block;margin-left:19px}
+  .res{gap:7px}
+  .res .k,.res .k b,.v{font-size:11px}
+  .tile{padding:10px}
+  .tile strong{font-size:19px}
+  .gauge{width:38px;height:38px;right:6px}
+  .tile .sub .icon{display:inline-block;width:11px;height:12px}
+  .header-tools .icon{display:none}
+  .header-tools .btn{padding-inline:8px}
+  .seg#period button{padding:5px 6px;font-size:11px}
+  #scope{display:none}
+}
+@media(max-width:355px){
+  .gauge{position:static;width:auto;height:auto;display:block;transform:none}
+  .gauge svg{display:none}
+  .tile .sub{flex-wrap:wrap}
+  .live-speed strong{font-size:20px}
+  .res .k{display:block}
+  .res b{display:block}
+  .status{font-size:11px}
+  .row-head{gap:6px}
+  .panel{padding-inline:10px}
+}
 </style>
 </head>
 <body>
 
 <div id="loginView" class="login" hidden>
   <div class="card">
-    <h1 class="siteName">VPS 流量</h1>
+    <div class="brand"><span aria-hidden="true" class="logo"><i></i><i></i><i></i></span><h1 class="siteName">VPS 流量</h1></div>
     <p class="hint" style="margin-bottom:18px">请输入面板密码（演示密码：demo）</p>
     <form id="loginForm">
       <label>密码<input type="password" name="password" autocomplete="current-password" required></label>
@@ -326,24 +505,41 @@ h3{font-size:15px;margin:0 0 6px}
 </div>
 
 <div id="mainView" class="wrap" hidden>
-  <p class="demo-note">这是演示站，数据为模拟并会实时增长。新增、修改、重置都只在本页生效，刷新后恢复原状。</p>
   <header>
-    <div>
-      <h1 class="siteName">VPS 流量</h1>
-    </div>
-    <div class="actions">
-      <button class="btn" id="rangeBtn">区间统计</button>
-      <button class="btn" id="settingsBtn">设置</button>
+    <div class="brand"><span aria-hidden="true" class="logo"><i></i><i></i><i></i></span><h1 class="siteName">VPS 流量</h1><span class="demo-label">演示</span></div>
+    <div class="header-tools">
+      <span class="sync num" id="sync"></span>
+      <button class="btn" id="rangeBtn"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18m-14 5h3m4 0h3"/></svg>区间统计</button>
+      <button class="btn" id="settingsBtn"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 2h4l.6 2.6 2 .9 2.4-1.2 2 3.5-1.9 1.8.3 2.4-.3 2.4 1.9 1.8-2 3.5-2.4-1.2-2 .9L14 22h-4l-.6-2.6-2-.9L5 19.7l-2-3.5 1.9-1.8-.3-2.4.3-2.4L3 7.8l2-3.5 2.4 1.2 2-.9Z"/><circle cx="12" cy="12" r="3.2"/></svg>设置</button>
     </div>
   </header>
-  <div class="seg grp-bar" id="groupBar" hidden></div>
-  <div class="tiles num" id="tilesTop"></div>
-  <div class="legend">
-    <span><i style="background:var(--rx)"></i>下行</span>
-    <span><i style="background:var(--tx)"></i>上行</span>
-    <span><i class="knob"></i>流量周期时间进度</span>
+  <section class="dashboard num" aria-label="分组概览">
+    <div class="card traffic">
+      <div class="headline">
+        <h2><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h5l3-9 4 18 3-9h5"/></svg>网络速率<span id="scope"></span></h2>
+        <div id="period" class="seg" role="group" aria-label="网络速率时段">
+          <button data-hours="1" class="on" aria-pressed="true">1 小时</button>
+          <button data-hours="6" aria-pressed="false">6 小时</button>
+          <button data-hours="24" aria-pressed="false">24 小时</button>
+        </div>
+      </div>
+      <div class="live-speed" id="speeds"></div>
+      <div class="plot" id="plot">正在加载速率…</div>
+    </div>
+    <div class="tiles" id="tilesTop"></div>
+  </section>
+  <div class="toolbar">
+    <div class="grp-bar seg" id="groupBar" role="group" aria-label="服务器分组" hidden></div>
+    <div class="tools">
+      <label class="search"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg><input type="search" id="search" aria-label="搜索服务器名称或 IP" placeholder="搜索名称或 IP"></label>
+      <div class="seg layout" id="layout" role="group" aria-label="服务器视图">
+        <button data-layout="grid" class="on" aria-label="卡片视图" title="卡片视图" aria-pressed="true"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></svg></button>
+        <button data-layout="compact" aria-label="紧凑列表" title="紧凑列表" aria-pressed="false"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24"><path d="M3 5h2m4 0h12M3 12h2m4 0h12M3 19h2m4 0h12"/></svg></button>
+      </div>
+    </div>
   </div>
   <div class="list" id="list"></div>
+  <p class="demo-note">演示数据仅供预览，刷新后恢复原状。</p>
 </div>
 
 <div class="sheet" id="sheet">
@@ -551,8 +747,8 @@ h3{font-size:15px;margin:0 0 6px}
   // 演示站同样需要输入密码；登录状态记在本浏览器，关闭后再打开不用重新登录
 const LS_KEY = "vt-demo-login";
 let loggedIn = false;
-  // 演示站主题默认跟随查看者当前的设置
-  let theme0 = "system"; try { theme0 = localStorage.getItem("vt-theme") || "system"; } catch (e) {}
+  // 演示站记住上一次的主题选择
+  let theme0 = "dark"; try { theme0 = localStorage.getItem("vt-theme") || "dark"; } catch (e) {}
   const IV = {interval: 3, idle_interval: 60, site_name: "VPS 流量", theme: theme0, offline_notify: true, offline_after: 180};
 try { loggedIn = Number(localStorage.getItem(LS_KEY) || 0) > Date.now(); } catch (e) {}
 const keepLogin = on => { try { on ? localStorage.setItem(LS_KEY, String(Date.now() + 30 * 86400000)) : localStorage.removeItem(LS_KEY); } catch (e) {} };
@@ -616,6 +812,24 @@ const keepLogin = on => { try { on ? localStorage.setItem(LS_KEY, String(Date.no
       if (String.fromCharCode(...head) !== "SQLite format 3\u0000") return R(400, {error: "这不是 SQLite 数据库文件"});
       const st = iso(now).replaceAll("-", "") + "-" + p2(ld(now).h) + "0000";
       return R(200, {servers: S.length, cycles: S.reduce((a, s) => a + s.cycles.length, 0), hourly: S.reduce((a, s) => a + s.hourly.size, 0), safety_copy: `traffic.db.before-restore-${st}`});
+    }
+    if (path === "/api/trend") {
+      const hours = +qs.get("hours"), gid = +qs.get("group"), g = GR.find(x => x.id === gid);
+      const step = {1:60, 6:180, 24:720}[hours], start = now - now % step - hours * 3600, points = [];
+      if (!step) throw new Error("时段无效");
+      const members = S.filter(s => s.sysSpec && (!gid || g?.servers.includes(s.id)));
+      for (let t = start; t <= now; t += step) {
+        const active = members.filter(s => !s.offlineAgo || t <= s.last_seen);
+        if (!active.length) continue;
+        let rx = 0, tx = 0;
+        for (const s of active) {
+          const m = metricAt(s, t);
+          rx += m.rx_rate;
+          tx += m.tx_rate;
+        }
+        points.push([t, rx, tx]);
+      }
+      return R(200, {start, step, points});
     }
     if (path === "/api/servers") {
       if (method === "GET") return R(200, S.map(s => summary(s, now)));
@@ -824,8 +1038,8 @@ function meter(s) {
   else parts = c.rx >= c.tx ? [["rx", c.rx]] : [["tx", c.tx]];
   const pct = quota > 0 ? c.used / quota * 100 : null;
   const fills = parts.map(([k, v]) => `<span style="width:${Math.min(100, v / scale * 100)}%;background:var(--${k})"></span>`).join("");
-  const ticks = quota > 0 ? [80, 95].map(p => `<span class="tick" style="left:calc(4px + (100% - 8px) * ${p / 100})"></span>`).join("") : "";
-  const knob = timePct !== null && quota > 0 ? `<span class="knob" style="left:calc(4px + (100% - 8px) * ${timePct / 100})" title="周期时间已过 ${timePct.toFixed(0)}%"></span>` : "";
+  const ticks = quota > 0 ? [80, 95].map(p => `<span class="tick" style="left:${p}%"></span>`).join("") : "";
+  const knob = timePct !== null && quota > 0 ? `<span class="knob" style="left:${timePct}%" title="周期时间已过 ${timePct.toFixed(0)}%"></span>` : "";
   const hot = pct !== null && timePct !== null && pct > timePct + 10 && pct > 20;
   const daysLeft = c.end ? Math.max(0, Math.ceil((c.end - now) / 86400)) : null;
   return `
@@ -856,7 +1070,7 @@ function durText(sec) {
   return (d ? `${d} 天 ` : "") + (d || h ? `${h} 小时 ` : "") + `${m} 分钟`;
 }
 const shortOs = os => (os || "").replace("GNU/Linux ", "").replace(/ \(.*\)$/, "");
-const mini = (p, cls) => `<div class="mini"><span class="${cls}" style="width:calc((100% - 4px) * ${clamp(p) / 100})"></span></div>`;
+const mini = (p, cls) => `<div class="mini"><span class="${cls}" style="width:${clamp(p)}%"></span></div>`;
 
 function cycleInfo(s) {
   const c = s.cycle, quota = s.quota_gb * GiB, now = Date.now() / 1000;
@@ -867,44 +1081,55 @@ function cycleInfo(s) {
   return {c, quota, pct, timePct, hot, daysLeft};
 }
 
-function resCell(label, pct, valText, sub) {
-  return `<div><div class="k"><span class="lbl">${label}</span><b>${pct == null ? "—" : pct.toFixed(1) + "%"}</b></div>
-    ${mini(pct || 0, lv(pct || 0))}<div class="v">${sub}</div></div>`;
+const lineIcon = path => `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="${path}"/></svg>`;
+const downIcon = lineIcon("M12 3v17m-7-7 7 7 7-7"), upIcon = lineIcon("M12 21V4m-7 7 7-7 7 7");
+// 首页相同单位只写一次，保留详情页的完整容量。
+function usedOf(used,total) {
+  const compact = n => fb(n).replace(/\.0+ |(\.\d)0 /, "$1 ");
+  const [a,u] = compact(used).split(" "), [b,v] = compact(total).split(" ");
+  return u === v ? `${a} / ${b} ${v}` : `${a}${u} / ${b}${v}`;
+}
+function resCell(label, pct, sub) {
+  return `<div><div class="k"><span>${label}</span><b>${pct == null ? "—" : pct.toFixed(1) + "%"}</b></div>
+    ${mini(pct || 0, lv(pct || 0))}<div class="v" title="${sub}">${sub}</div></div>`;
 }
 
 function card(s) {
   const y = s.online ? s.sys : null, i = s.info || {}, k = cycleInfo(s);
-  const memP = y && y.mem_total ? pctOf(y.mem_used, y.mem_total) : null;
-  const diskP = y && y.disk_total ? pctOf(y.disk_used, y.disk_total) : null;
+  const memP = y?.mem_total ? pctOf(y.mem_used, y.mem_total) : null;
+  const diskP = y?.disk_total ? pctOf(y.disk_used, y.disk_total) : null;
   const disks = y?.mounts?.filter(m => !m.remote && m.total).length || 0;
-  const trafficBar = k.quota > 0
-    ? `<div class="mini"><span class="${k.hot ? "lv2" : lv(k.pct)}" style="width:calc((100% - 4px) * ${clamp(k.pct) / 100})"></span>${k.timePct !== null ? `<span class="knob" style="left:calc(2px + (100% - 4px) * ${k.timePct / 100})"></span>` : ""}</div>`
-    : `<div class="mini"></div>`;
-  const tags = [
-    s.online ? (y ? upText(y.uptime) : "在线") : (s.last_seen ? `离线 ${fd(s.last_seen, true).slice(5)}` : "尚未上报"),
-    shortOs(i.os), i.cores ? `${i.cores} 核` : "",
-  ].filter(Boolean).map(t => `<span class="tag">${esc(t)}</span>`).join("")
-    + (s.agent_outdated ? `<span class="tag warn" title="${META.agent?.local_only ? "请使用本地包中的 install.sh 和 agent.sh 更新，详见 README" : "在这台 VPS 上运行仓库里的 update.sh 升级（见 README“更新 Agent”）"}">Agent 需更新</span>` : "");
-  return `
-    <button class="row" data-id="${s.id}">
-      <div class="row-head">
-        <span class="name"><span class="led ${s.online ? "on" : ""}"></span>${esc(s.name)}</span>
-        <span class="flag">${flag(s.country)}</span>
+  const status = s.online ? upText(y?.uptime) || "在线" : s.last_seen ? "离线" : "尚未上报";
+  const specs = [shortOs(i.os), i.cores ? `${i.cores} 核` : "", !s.online && s.last_seen ? `最后在线 ${fd(s.last_seen,true).slice(5)}` : ""].filter(Boolean);
+  const reset = k.daysLeft !== null ? `${k.daysLeft} 天后重置` : "手动重置";
+  const update = META.agent?.local_only ? "请使用本地包中的 install.sh 和 agent.sh 更新，详见 README" : "在这台 VPS 上运行仓库里的 update.sh 升级";
+  const load = y?.load?.map(v => v == null ? "–" : v.toFixed(2)).join(" ") || "—";
+  return `<button class="row${s.online ? "" : " offline"} num" data-id="${s.id}">
+    <div class="row-head">
+      <div class="identity">
+        <div class="server-id"><span class="flag">${flag(s.country)}</span><span class="name" title="${esc(s.name)}">${esc(s.name)}</span></div>
+        <div class="machine" title="${esc(specs.join(" · "))}">${esc(specs.join("  ·  "))}${s.agent_outdated ? `<span class="warn" title="${update}">Agent 需更新</span>` : ""}</div>
       </div>
-      <div class="chiprow">${tags}</div>
-      <div class="res num">
-        ${resCell("CPU", y ? y.cpu : null, "", y ? y.load.map(v => v == null ? "-" : v.toFixed(2)).join("　") : "—")}
-        ${resCell("内存", memP, "", y ? `${fb(y.mem_used)} / ${fb(y.mem_total)}` : "—")}
-        ${resCell(disks > 1 ? `硬盘 · ${disks} 卷` : "硬盘", diskP, "", diskP != null ? `${fb(y.disk_used)} / ${fb(y.disk_total)}` : "—")}
-        <div><div class="k"><span class="lbl">流量</span><b class="${k.hot ? "pace-hot" : ""}">${k.pct == null ? "∞" : k.pct.toFixed(1) + "%"}</b></div>
-          ${trafficBar}<div class="v">${fb(k.c.used)} / ${k.quota > 0 ? +s.quota_gb + " GB" : "∞"}</div></div>
+      <span class="status"><i class="led ${s.online ? "on" : ""}"></i>${status}</span>
+    </div>
+    <div class="res">
+      ${resCell("CPU", y?.cpu, load)}
+      ${resCell("内存", memP, memP == null ? "—" : usedOf(y.mem_used, y.mem_total))}
+      ${resCell(disks > 1 ? `硬盘 · ${disks} 卷` : "硬盘", diskP, diskP == null ? "—" : usedOf(y.disk_used, y.disk_total))}
+    </div>
+    <div class="quota">
+      <div class="k"><span>周期流量</span><b>${fb(k.c.used)} <span class="subtle">/ ${k.quota > 0 ? +s.quota_gb + " GB" : "∞"}</span></b></div>
+      <div class="mini" title="竖线标记当前周期的时间进度">
+        ${k.quota > 0 ? `<span class="${k.hot ? "lv2" : lv(k.pct)}" style="width:${clamp(k.pct)}%"></span>` : ""}
+        ${k.timePct != null && k.quota > 0 ? `<span class="knob" style="left:${k.timePct}%"></span>` : ""}
       </div>
-      <div class="trio num">
-        <div class="well"><small>实时网速</small><span class="r">↓ ${s.online ? fr(s.rate_rx) : "—"}</span><br><span class="t">↑ ${s.online ? fr(s.rate_tx) : "—"}</span></div>
-        <div class="well"><small>本周期累计</small><span class="r">↓ ${fb(k.c.rx)}</span><br><span class="t">↑ ${fb(k.c.tx)}</span></div>
-      </div>
-      <div class="meta num" style="margin-top:10px"><span>${k.daysLeft !== null ? `${k.daysLeft} 天后重置（${fd(k.c.end)}）` : "手动重置"}</span><span>${BILLING[s.billing]}</span></div>
-    </button>`;
+      <div class="sub"><span class="${k.hot ? "pace-hot" : ""}">${k.pct == null ? "不限量" : k.pct.toFixed(1) + "%"} · ${BILLING[s.billing]}</span><span title="${fd(k.c.end)}">${reset}</span></div>
+    </div>
+    <div class="transfer">
+      <div title="实时下行 / 本周期下行"><b class="rx">${downIcon}${s.online ? fr(s.rate_rx) : "—"}</b><small>${fb(k.c.rx)}</small></div>
+      <div title="实时上行 / 本周期上行"><b class="tx">${upIcon}${s.online ? fr(s.rate_tx) : "—"}</b><small>${fb(k.c.tx)}</small></div>
+    </div>
+  </button>`;
 }
 
 /* ---------- 分组：首页只显示当前分组的服务器，顶部汇总也只算这些 ---------- */
@@ -929,44 +1154,159 @@ function renderGroupBar() {
   if (!GROUPS.length) return;
   const cnt = g => g ? SERVERS.filter(s => g.servers.includes(s.id)).length : SERVERS.length;
   const html = [[0, "全部", null], ...GROUPS.map(g => [g.id, g.name, g])].map(([id, n, g]) =>
-    `<button data-g="${id}" class="${GROUP === id ? "on" : ""}">${esc(n)}<small class="num">${cnt(g)}</small></button>`).join("");
+    `<button data-g="${id}" aria-pressed="${GROUP === id}" class="${GROUP === id ? "on" : ""}">${esc(n)}<small class="num">${cnt(g)}</small></button>`).join("");
   // 首页每几秒刷新一次：内容没变就不重绘，免得正好点下去时按钮被替换、点击丢失
   if (bar.dataset.html === html) return;
   bar.dataset.html = html; bar.innerHTML = html;
+  const current = bar.querySelector(".on");
+  if (current && bar.scrollWidth > bar.clientWidth)
+    bar.scrollLeft += current.getBoundingClientRect().left - bar.getBoundingClientRect().left - (bar.clientWidth-current.offsetWidth)/2;
   bar.querySelectorAll("button").forEach(b => b.onclick = () => {
     GROUP = +b.dataset.g;
     try { localStorage.setItem("vt-group", String(GROUP)); } catch (e) {}
     renderList();
+    bar.querySelector(".on")?.focus({preventScroll:true});
   });
 }
 
-function renderTiles() {
-  const SV = visibleServers(), g = curGroup(), scope = g ? `“${esc(g.name)}”合计` : "全部服务器合计";
-  const on = SV.filter(s => s.online), sum = f => on.reduce((a, s) => a + (f(s) || 0), 0);
-  const sys = on.filter(s => s.sys);
-  const mu = sys.reduce((a, s) => a + s.sys.mem_used, 0), mt = sys.reduce((a, s) => a + s.sys.mem_total, 0);
-  const du = sys.reduce((a, s) => a + s.sys.disk_used, 0), dt = sys.reduce((a, s) => a + s.sys.disk_total, 0);
-  const tr = SV.reduce((a, s) => a + s.today.rx, 0), tt = SV.reduce((a, s) => a + s.today.tx, 0);
-  const split = t => { const m = t.match(/^([\d.]+) (.+)$/); return m ? `${m[1]}<em>${m[2]}</em>` : t; };
-  const tiles = [
-    ["在线", `${on.length}<em>台</em>`, "", `共 ${SV.length} 台`],
-    ["实时下行", split(fr(sum(s => s.rate_rx))), "rx", scope],
-    ["实时上行", split(fr(sum(s => s.rate_tx))), "tx", scope],
-    ["今日流量", split(fb(tr + tt)), "", `↓ ${fb(tr)}　↑ ${fb(tt)}`],
-    ["内存用量", split(fb(mu)), "", `共 ${fb(mt)}`],
-    ["硬盘用量", split(fb(du)), "", `共 ${fb(dt)}`],
-  ];
-  $("#tilesTop").innerHTML = tiles.map(([k, v, c, sub]) => `<div class="tile"><small>${k}</small><strong${c ? ` style="color:var(--${c})"` : ""}>${v}</strong><div class="sub">${sub}</div></div>`).join("");
+function splitUnit(text) {
+  const [amount, unit] = text.split(" ");
+  return `${amount}<em class="unit">${unit}</em>`;
+}
+function capacityTile(title, icon, used, total, color) {
+  const pct = total ? clamp(pctOf(used,total)) : 0;
+  const ring = pct >= 90 ? "danger" : pct >= 75 ? "warn" : color;
+  return `<div class="tile">
+    <div class="tile-title">${lineIcon(icon)}${title}</div>
+    <strong>${total ? splitUnit(fb(used)) : "—"}</strong>
+    <div class="sub">共 ${total ? fb(total) : "—"}</div>
+    <div class="gauge"><svg viewBox="0 0 60 60" fill="none" stroke-width="5" aria-hidden="true">
+      <circle cx="30" cy="30" r="26" stroke="var(--track)"/>
+      ${pct ? `<circle cx="30" cy="30" r="26" stroke="var(--${ring})" pathLength="100" stroke-dasharray="${pct} 100" stroke-linecap="round"/>` : ""}
+    </svg>${total ? Math.round(pct) + "%" : "—"}</div>
+  </div>`;
 }
 
-function renderList() {
-  const el = $("#list"), SV = visibleServers();
-  renderGroupBar();
-  el.innerHTML = SV.length ? SV.map(card).join("")
+function renderTiles() {
+  const sv = visibleServers(), on = sv.filter(s => s.online), off = sv.length - on.length;
+  const sum = key => on.reduce((a, s) => a + (s[key] || 0), 0);
+  const sys = key => on.reduce((a, s) => a + (s.sys?.[key] || 0), 0);
+  const tr = sv.reduce((a, s) => a + s.today.rx, 0), tt = sv.reduce((a, s) => a + s.today.tx, 0);
+  const split = (a,b,c,d) => `<div class="split" aria-hidden="true">${[a,b].map((n,i) => n ? `<i style="flex:${n};background:var(--${i ? d : c})"></i>` : "").join("")}</div>`;
+  $("#scope").textContent = curGroup()?.name || "全部服务器";
+  $("#speeds").innerHTML = `<div><span class="rx">${downIcon}实时下行</span><strong>${splitUnit(fr(sum("rate_rx")))}</strong></div>
+    <div><span class="tx">${upIcon}实时上行</span><strong>${splitUnit(fr(sum("rate_tx")))}</strong></div>`;
+  $("#tilesTop").innerHTML = `
+    <div class="tile">
+      <div class="tile-title">${lineIcon("M3 4h18v6H3zM3 14h18v6H3zM6 7h2m-2 10h2")}在线服务器</div>
+      <div class="meter-label"><strong>${on.length}<em>/ ${sv.length} 台</em></strong></div>
+      ${split(on.length,off,"ok","danger")}
+      <div class="sub"><i><span class="led on"></span>在线 ${on.length}</i><i class="${off ? "offline" : ""}"><span class="led"></span>离线 ${off}</i></div>
+    </div>
+    <div class="tile">
+      <div class="tile-title">${lineIcon("M3 3v18h18M8 16v-6m5 6V5m5 11v-3")}今日流量</div>
+      <strong>${splitUnit(fb(tr + tt))}</strong>
+      ${split(tr,tt,"rx","tx")}
+      <div class="sub"><i class="rx">${downIcon}${fb(tr)}</i><i class="tx">${upIcon}${fb(tt)}</i></div>
+    </div>
+    ${capacityTile("内存用量","M2 6h20v11H2zM5 10v3m4-3v3m4-3v3m4-3v3M6 17v3m4-3v3m4-3v3m4-3v3",sys("mem_used"),sys("mem_total"),"tx")}
+    ${capacityTile("硬盘用量","M3 13l3-9h12l3 9v6H3zM3 13h18m-4 3h1m-5 0h.5",sys("disk_used"),sys("disk_total"),"ok")}`;
+}
+
+// 趋势使用面板存储的分钟数据。切换分组、时段时丢弃上一请求的结果。
+let trendHours = 1, trendKey = "", trendAt = 0, trendSeq = 0;
+async function loadTrend() {
+  const key = [GROUP, trendHours, ...visibleServers().map(s=>s.id).sort((a,b)=>a-b)].join(":");
+  if (trendKey === key && Date.now() - trendAt < 60000) return;
+  const seq = ++trendSeq, box = $("#plot");
+  if (trendKey !== key) box.textContent = "正在加载速率…";
+  trendKey = key; trendAt = Date.now();
+  try {
+    const data = await api(`/api/trend?group=${GROUP}&hours=${trendHours}`);
+    if (seq === trendSeq) drawTrend(box, data, trendHours);
+  } catch (e) {
+    if (seq === trendSeq) box.textContent = "速率趋势暂时不可用";
+  }
+}
+
+function drawTrend(box, {start,step,points}, hours) {
+  if (!points.length) { box.textContent = "暂无速率记录"; return; }
+  const span = hours * 3600, count = span / step;
+  const max = Math.max(1,...points.flatMap(p => [p[1],p[2]]));
+  const unit = Math.min(5,Math.floor(Math.log(max) / Math.log(1024)));
+  const scale = 1024 ** unit, suffix = ["B","KB","MB","GB","TB","PB"][unit] + "/s";
+  const increment = Math.ceil(max / scale / 3 * 10) / 10, top = increment * 3 * scale;
+  const fmt = new Intl.DateTimeFormat("zh-CN",{timeZone:META.tz || undefined,hour:"2-digit",minute:"2-digit",hourCycle:"h23"});
+  const stamp = ts => fmt.format(ts*1000);
+  const x = ts => (ts-start)/span*1000, y = v => 140 - v/top*140;
+  // 缺失的时间段留空，只有一个样本时也能看见。
+  const runs = [];
+  let last;
+  for (const point of points) {
+    if (last == null || point[0]-last > step) runs.push([]);
+    runs[runs.length-1].push(point);
+    last = point[0];
+  }
+  function series(c,n) {
+    const color = `var(--${c})`;
+    const lines = runs.map(run => {
+      const first = x(run[0][0]), end = x(run[run.length-1][0]);
+      const d = run.map((p,i) => `${i ? "L" : "M"}${x(p[0]).toFixed(1)} ${y(p[n]).toFixed(1)}`).join("");
+      if (run.length === 1) return `<path d="${d}h.1" stroke="${color}" stroke-linecap="round" stroke-width="5" vector-effect="non-scaling-stroke"/>`;
+      return `<path d="${d}L${end} 140H${first}Z" fill="url(#area-${c})"/>
+        <path d="${d}" stroke="${color}" stroke-width="2" fill="none" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`;
+    }).join("");
+    return `<defs><linearGradient id="area-${c}" x1="0" y1="0" x2="0" y2="1"><stop stop-color="${color}" stop-opacity=".23"/><stop offset="1" stop-color="${color}" stop-opacity=".015"/></linearGradient></defs>${lines}`;
+  }
+  box.innerHTML = `<div class="plot-area">
+    ${[3,2,1,0].map(i => `<div class="gridline" style="bottom:${i/3*100}%"><span>${i ? +(increment*i).toFixed(1)+" "+suffix : "0"}</span></div>`).join("")}
+    <svg viewBox="0 0 1000 140" preserveAspectRatio="none" role="img" aria-label="近 ${hours} 小时上下行速率">
+      ${series("tx",2)}${series("rx",1)}</svg>
+    <div class="xaxis">${[0,1,2,3,4,5,6].map(i=>`<span>${stamp(start + span*i/6)}</span>`).join("")}</div>
+    <div class="crosshair" hidden></div></div>`;
+  const area = box.querySelector(".plot-area"), tip = area.querySelector(".crosshair");
+  const lookup = new Map(points.map(p=>[p[0],p]));
+  area.onpointermove = area.onpointerdown = e => {
+    const rect = area.getBoundingClientRect();
+    const i = Math.max(0, Math.min(count, Math.round((e.clientX-rect.left)/rect.width*count)));
+    const ts = start + i*step, p = lookup.get(ts);
+    tip.style.left = i/count*100 + "%"; tip.hidden = false;
+    tip.classList.toggle("flip",i/count > .5);
+    tip.innerHTML = `<span>${stamp(ts)}${p ? `<br><b class="rx">↓ ${fr(p[1])}</b><br><b class="tx">↑ ${fr(p[2])}</b>` : "<br>缺少采样"}</span>`;
+  };
+  area.onpointerleave = () => { tip.hidden = true; };
+}
+
+function renderCards() {
+  const el = $("#list"), sv = visibleServers(), q = $("#search").value.trim().toLowerCase();
+  const rows = q ? sv.filter(s=>[s.name,s.ip,s.ip4,s.ip6,s.hostname].some(v=>v?.toLowerCase().includes(q))) : sv;
+  const focusId = document.activeElement?.closest?.(".row")?.dataset.id;
+  el.innerHTML = rows.length ? rows.map(card).join("")
+    : sv.length ? `<div class="card empty">当前分组中没有匹配的服务器</div>`
     : SERVERS.length ? `<div class="card empty">“${esc(curGroup().name)}”分组里还没有服务器。到“设置”→“分组”里添加。</div>`
-    : `<div class="card empty">还没有服务器。打开“设置”，点击“新增服务器”获取安装命令，在 VPS 上运行后即开始统计。</div>`;
-  el.querySelectorAll(".row").forEach(b => b.onclick = () => openDetail(+b.dataset.id));
+    : `<div class="card empty">还没有服务器。打开“设置”，点击“新增服务器”获取安装命令。</div>`;
+  el.querySelectorAll(".row").forEach(b => {
+    b.onclick = () => openDetail(+b.dataset.id);
+    if (b.dataset.id === focusId) b.focus({preventScroll:true});
+  });
+}
+function renderList() {
+  renderGroupBar();
+  renderCards();
   renderTiles();
+  loadTrend();
+}
+function selectOption(container, key, value) {
+  $(container).querySelectorAll("button").forEach(b=>{
+    const on = b.dataset[key] === String(value);
+    b.classList.toggle("on",on);
+    b.setAttribute("aria-pressed",String(on));
+  });
+}
+function changeLayout(mode) {
+  $("#list").classList.toggle("compact",mode === "compact");
+  selectOption("#layout","layout",mode);
+  try { localStorage.setItem("vt-layout",mode); } catch(e) {}
 }
 
 async function refresh(quiet) {
@@ -978,9 +1318,16 @@ async function refresh(quiet) {
     const changed = rows.length !== SERVERS.length || rows.some((s, i) =>
       s.id !== SERVERS[i].id || s.name !== SERVERS[i].name || s.country !== SERVERS[i].country);
     SERVERS = rows;
+    const sync = $("#sync");
+    sync.classList.remove("failed");
+    sync.innerHTML = `<i class="led on"></i>更新于 ${new Date().toLocaleTimeString("zh-CN",{timeZone:META.tz || undefined,hour12:false})}`;
     renderList();
     if (changed && $("#orderList")) renderOrder();
-  } catch (e) { if (!quiet && e.message !== "未登录") toast(e.message); }
+  } catch (e) {
+    $("#sync").classList.add("failed");
+    $("#sync").textContent = "更新失败";
+    if (!quiet && e.message !== "未登录") toast(e.message);
+  }
 }
 
 /* ---------- 图表 ---------- */
@@ -1121,7 +1468,7 @@ function monitorInfo(s) {
     ["CPU", i.cpu_model ? `${i.cpu_model}（${i.cores} 核）` : ""],
     ["架构 / 虚拟化", [i.arch, i.virt && i.virt !== "none" ? i.virt : (i.virt === "none" ? "物理机" : "")].filter(Boolean).join(" / ")],
     ...(s.ip4 || s.ip6 ? [["IPv4", s.ip4], ["IPv6", s.ip6]] : [["IP", s.ip]]),
-    ["Agent 版本", s.last_seen ? `${s.agent_ver || "旧版"}${s.agent_outdated ? "（需更新）" : "（最新）"}` : ""], ["运行时间", y ? durText(y.uptime) : ""], ["主机名", s.hostname], ["网卡", s.iface],
+    ["Agent 版本", s.last_seen ? `${s.agent_ver || "旧版"}${s.agent_outdated ? "（需更新）" : s.agent_ver ? "（最新）" : ""}` : ""], ["运行时间", y ? durText(y.uptime) : ""], ["主机名", s.hostname], ["网卡", s.iface],
   ];
   const nowItems = [
     ["CPU", y && y.cpu != null ? `${y.cpu.toFixed(1)}%` : ""],
@@ -2245,6 +2592,9 @@ fetch("/api/site").then(r => r.json()).then(j => {
   if (j.theme && j.theme !== window.__theme.get()) window.__theme.set(j.theme);
 }).catch(() => {});
 function showLogin() {
+  ++trendSeq; trendKey = "";
+  $("#search").value = "";
+  $("#plot").textContent = "";
   if (cancelOrderDrag) cancelOrderDrag();
   ++detailSeq; CUR = null;
   $("#mainView").hidden = true; $("#loginView").hidden = false;
@@ -2270,6 +2620,7 @@ async function liveTick() {
 document.addEventListener("visibilitychange", () => { if (!document.hidden) liveTick(); });
 
 async function showMain() {
+  ++trendSeq; trendKey = "";
   META = await api("/api/meta");
   applySiteName(META.site_name);
   if (META.theme && META.theme !== window.__theme.get()) window.__theme.set(META.theme);
@@ -2287,6 +2638,14 @@ $("#loginForm").onsubmit = async e => {
     showMain();
   } catch (err) { $("#loginErr").textContent = err.message; }
 };
+$("#search").oninput = renderCards;
+$("#period").querySelectorAll("button").forEach(b=>b.onclick = () => {
+  trendHours = +b.dataset.hours;
+  selectOption("#period","hours",trendHours);
+  loadTrend();
+});
+$("#layout").querySelectorAll("button").forEach(b=>b.onclick = () => changeLayout(b.dataset.layout));
+try { if (localStorage.getItem("vt-layout") === "compact") changeLayout("compact"); } catch(e) {}
 $("#rangeBtn").onclick = openRange;
 $("#settingsBtn").onclick = openSettings;
 $("#sheet").onclick = e => { if (e.target.id === "sheet") closeSheet(); };

@@ -270,6 +270,23 @@ class PanelTests(unittest.TestCase):
             self.assertEqual((view["sys"]["disk_total"],view["sys"]["disk_used"]),(500,200))
             self.assertEqual(view["cycle"]["rx"],(n+1)*10)
 
+    def test_21_network_trend(self):
+        """按每台机器真实采样时长算速率，支持分组、空桶和跨分钟合并。"""
+        with vt.txn() as db:
+            db.execute("INSERT INTO servers(name,token,created_at) VALUES('second','second',?)", (T,))
+            db.execute("INSERT INTO server_groups(name) VALUES('test')")
+            vt.set_group_members(db, 1, [2])
+            db.executemany("INSERT INTO metrics_minute(server_id,ts,rx,tx,elapsed) VALUES(?,?,?,?,?)",
+                           [(1,T,300,60,30), (2,T,120,30,3), (2,T+60,150,30,15),
+                            (1,T+180,60,0,6), (2,T-86400,900,900,60)])
+            self.assertEqual(vt.network_trend(db, 0, 1, T+180)["points"],
+                             [[T,50,12], [T+60,10,2], [T+180,10,0]])
+            self.assertEqual(vt.network_trend(db, 1, 6, T+180)["points"], [[T,15,3]])
+            self.assertEqual(vt.network_trend(db, 1, 24, T+180)["step"],720)
+            self.assertEqual(vt.network_trend(db, 2, 1, T+180)["points"],[])
+            with self.assertRaises(ValueError):
+                vt.network_trend(db, 0, 0, T)
+
     def test_16_legacy_schema(self):
         """旧分钟表自动添加时长字段并保留旧数据"""
         with vt.txn() as db:

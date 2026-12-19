@@ -430,7 +430,7 @@ THEMES = ("system", "light", "dark")
 def get_theme():
     with txn() as conn:
         t = get_setting(conn, "theme")
-    return t if t in THEMES else "system"
+    return t if t in THEMES else "dark"
 
 
 def set_site_name(name):
@@ -1337,6 +1337,25 @@ def metrics_series(conn, sid, rng, now):
                SUM(rx) * 1.0 / MAX(SUM(elapsed), 1.0) AS rx_rate, SUM(tx) * 1.0 / MAX(SUM(elapsed), 1.0) AS tx_rate
         FROM metrics_minute WHERE server_id=? AND ts>=? GROUP BY b ORDER BY b""", (sid, now - span)).fetchall()
     return [{"ts": r["b"], **{k: r[k] for k in r.keys() if k != "b"}} for r in rows]
+
+
+def network_trend(conn, gid, hours, now):
+    """每台机器先按自身采样时长求平均速率，再按时间段汇总。"""
+    if hours not in (1, 6, 24) or not 0 <= gid < 2 ** 62:
+        raise ValueError("时段或分组无效")
+    step = {1: 60, 6: 180, 24: 720}[hours]
+    end = now - now % step
+    start = end - hours * 3600
+    # 利用 (server_id, ts) 索引查询，空分组返回空序列。
+    ids = "SELECT server_id FROM group_members WHERE group_id=?" if gid else "SELECT id FROM servers"
+    rows = conn.execute(f"""
+        SELECT b, SUM(down), SUM(up) FROM (
+            SELECT ts / ? * ? AS b, TOTAL(rx) / MAX(SUM(elapsed), 1.0) AS down,
+                   TOTAL(tx) / MAX(SUM(elapsed), 1.0) AS up
+            FROM metrics_minute WHERE server_id IN ({ids}) AND ts BETWEEN ? AND ?
+            GROUP BY server_id, b
+        ) GROUP BY b ORDER BY b""", (step, step, *((gid,) if gid else ()), start, now))
+    return {"start": start, "step": step, "points": [[t, round(rx), round(tx)] for t, rx, tx in rows]}
 
 
 def _parse_day(v):
@@ -2281,7 +2300,7 @@ class Handler(BaseHTTPRequestHandler):
         name = get_site_name()
         data = json.dumps({
             "name": name, "short_name": name[:12], "start_url": "/", "display": "standalone",
-            "background_color": "#E4E9F0", "theme_color": "#1F2A37",
+            "background_color": "#0D1014", "theme_color": "#0D1014",
             "icons": [{"src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml"},
                       {"src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"}],
         }, ensure_ascii=False).encode()
@@ -2314,6 +2333,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_backup()
         if path == "/api/restore" and method == "POST":
             return self.receive_restore()
+        if path == "/api/trend" and method == "GET":
+            gid = int(qs.get("group", ["0"])[0])
+            hours = int(qs.get("hours", ["1"])[0])
+            with txn() as conn:
+                trend = network_trend(conn, gid, hours, now)
+            return self.send_json(200, trend)
         if path == "/api/range" and method == "GET":
             start_d, end_d = parse_range(qs, now)
             with txn() as conn:

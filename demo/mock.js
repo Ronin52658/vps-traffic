@@ -197,8 +197,8 @@
   // 演示站同样需要输入密码；登录状态记在本浏览器，关闭后再打开不用重新登录
 const LS_KEY = "vt-demo-login";
 let loggedIn = false;
-  // 演示站主题默认跟随查看者当前的设置
-  let theme0 = "system"; try { theme0 = localStorage.getItem("vt-theme") || "system"; } catch (e) {}
+  // 演示站记住上一次的主题选择
+  let theme0 = "dark"; try { theme0 = localStorage.getItem("vt-theme") || "dark"; } catch (e) {}
   const IV = {interval: 3, idle_interval: 60, site_name: "VPS 流量", theme: theme0, offline_notify: true, offline_after: 180};
 try { loggedIn = Number(localStorage.getItem(LS_KEY) || 0) > Date.now(); } catch (e) {}
 const keepLogin = on => { try { on ? localStorage.setItem(LS_KEY, String(Date.now() + 30 * 86400000)) : localStorage.removeItem(LS_KEY); } catch (e) {} };
@@ -262,6 +262,24 @@ const keepLogin = on => { try { on ? localStorage.setItem(LS_KEY, String(Date.no
       if (String.fromCharCode(...head) !== "SQLite format 3\u0000") return R(400, {error: "这不是 SQLite 数据库文件"});
       const st = iso(now).replaceAll("-", "") + "-" + p2(ld(now).h) + "0000";
       return R(200, {servers: S.length, cycles: S.reduce((a, s) => a + s.cycles.length, 0), hourly: S.reduce((a, s) => a + s.hourly.size, 0), safety_copy: `traffic.db.before-restore-${st}`});
+    }
+    if (path === "/api/trend") {
+      const hours = +qs.get("hours"), gid = +qs.get("group"), g = GR.find(x => x.id === gid);
+      const step = {1:60, 6:180, 24:720}[hours], start = now - now % step - hours * 3600, points = [];
+      if (!step) throw new Error("时段无效");
+      const members = S.filter(s => s.sysSpec && (!gid || g?.servers.includes(s.id)));
+      for (let t = start; t <= now; t += step) {
+        const active = members.filter(s => !s.offlineAgo || t <= s.last_seen);
+        if (!active.length) continue;
+        let rx = 0, tx = 0;
+        for (const s of active) {
+          const m = metricAt(s, t);
+          rx += m.rx_rate;
+          tx += m.tx_rate;
+        }
+        points.push([t, rx, tx]);
+      }
+      return R(200, {start, step, points});
     }
     if (path === "/api/servers") {
       if (method === "GET") return R(200, S.map(s => summary(s, now)));

@@ -13,7 +13,7 @@ const nodes = new Map();
 function element(id) {
   if (!nodes.has(id)) nodes.set(id, {
     style:{}, classList:{add(){},remove(){}}, querySelectorAll(){return []},
-    reset_type:{value:"monthly"}
+    reset_type:{value:"monthly"},querySelector(){return null}
   });
   return nodes.get(id);
 }
@@ -130,4 +130,33 @@ function checkMounts() {
   assert.match(run('altInstallHtml("sample")'), /--mirror/);
   console.log("PASS 本地安装、已发布版本安装命令");
 }
-check().then(checkOrder).then(checkMounts).catch(e=>{ console.error(e); process.exitCode=2; });
+async function checkDashboard() {
+  assert.equal(run("usedOf(1.5*GiB,2*GiB)"), "1.5 / 2 GB");
+  assert.equal(run("usedOf(GiB/2,2*GiB)"), "512MB / 2GB");
+  run(`GROUP=0; GROUPS=[]; SERVERS=[{id:3,name:"<Tokyo>",ip6:"2001:db8::7",online:true,rate_rx:1024,
+    today:{rx:200,tx:100},cycle:{used:0,rx:0,tx:0},billing:"sum",quota_gb:0}]`);
+  element("#search").value = "tokyo";
+  run("renderCards();renderTiles()");
+  assert.match(element("#list").innerHTML, /&lt;Tokyo&gt;/);
+  assert.match(element("#speeds").innerHTML, /KB\/s/);
+  element("#search").value = "db8";
+  run("renderCards()");
+  assert.match(element("#list").innerHTML, /data-id="3"/);
+  element("#search").value = "Berlin";
+  run("renderCards()");
+  assert.match(element("#list").innerHTML, /没有匹配/);
+  run("api=fakeApi;drawTrend=(box,data)=>box.textContent=data");
+  const slow = run("loadTrend()");
+  const recent = run("GROUP=9;trendHours=24;loadTrend()");
+  const first = queue.shift();
+  assert.equal(queue[0].path,"/api/trend?group=9&hours=24");
+  queue.shift().resolve("new");
+  await recent;
+  first.resolve("old");
+  await slow;
+  assert.equal(element("#plot").textContent,"new");
+  await run("loadTrend()");
+  assert.equal(queue.length,0);
+  console.log("PASS 卡片容量、搜索、趋势按分组切换及旧请求隔离");
+}
+check().then(checkOrder).then(checkMounts).then(checkDashboard).catch(e=>{ console.error(e); process.exitCode=2; });

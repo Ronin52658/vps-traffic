@@ -22,13 +22,14 @@ rep("<title>VPS 流量</title>", "<title>VPS 流量面板演示</title>")
 rep("*{box-sizing:border-box}", """*{box-sizing:border-box}
 :root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
 html{scroll-padding-top:env(safe-area-inset-top,0px)}
-.demo-note{font-size:13px;color:var(--muted);border-radius:14px;box-shadow:var(--inset-sm);padding:10px 14px;margin:0 0 18px}""")
+.demo-note{font-size:12px;color:var(--muted);text-align:center;margin:24px auto 0}
+.demo-label{font-size:11px;font-weight:500;letter-spacing:0;border:1px solid var(--line);border-radius:5px;color:var(--muted);padding:2px 6px;white-space:nowrap}""")
 rep("  padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px);\n",
     "  padding:0 env(safe-area-inset-right,0px) 0 env(safe-area-inset-left,0px);\n")
 
 # 提示文字
-rep('<div id="mainView" class="wrap" hidden>',
-    '<div id="mainView" class="wrap" hidden>\n  <p class="demo-note">这是演示站，数据为模拟并会实时增长。新增、修改、重置都只在本页生效，刷新后恢复原状。</p>')
+rep('  <div class="list" id="list"></div>', '  <div class="list" id="list"></div>\n  <p class="demo-note">演示数据仅供预览，刷新后恢复原状。</p>')
+rep('</h1></div>\n    <div class="header-tools">', '</h1><span class="demo-label">演示</span></div>\n    <div class="header-tools">')
 rep('<p class="hint" style="margin-bottom:18px">请输入面板密码</p>',
     '<p class="hint" style="margin-bottom:18px">请输入面板密码（演示密码：demo）</p>')
 rep("会用备份文件<b>完全替换</b>当前所有数据。",
@@ -56,5 +57,5 @@ for line in ('<link rel="icon" href="/favicon.ico" sizes="48x48">\n', '<link rel
 rep("<script>\nconst $ =", f"<script>\n{mock}\n</script>\n<script>\nconst $ =")
 
 out = os.path.join(HERE, "demo.html")
-open(out, "w", encoding="utf-8").write(src)
+open(out, "w", encoding="utf-8", newline="\n").write(src)
 print(f"已生成 {out}（{len(src.encode()) // 1024} KB）")
