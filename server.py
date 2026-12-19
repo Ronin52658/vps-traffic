@@ -1317,8 +1317,12 @@ def _loads(v):
 def server_summary(conn, srv, now):
     cyc = ensure_cycle(conn, srv, now)
     t0 = today_start(now)
-    td = conn.execute("SELECT COALESCE(SUM(rx),0) rx, COALESCE(SUM(tx),0) tx FROM traffic_hourly "
-                      "WHERE server_id=? AND ts>=?", (srv["id"], t0)).fetchone()
+    m0 = local_midnight(datetime.fromtimestamp(now, TZ).date().replace(day=1))
+    td = conn.execute("""SELECT COALESCE(SUM(CASE WHEN ts>=? THEN rx END),0) rx,
+                                COALESCE(SUM(CASE WHEN ts>=? THEN tx END),0) tx,
+                                COALESCE(SUM(rx),0) mrx, COALESCE(SUM(tx),0) mtx
+                         FROM traffic_hourly WHERE server_id=? AND ts BETWEEN ? AND ?""",
+                      (t0, t0, srv["id"], m0, now)).fetchone()
     online = now - srv["last_seen"] <= offline_after()
     return {
         "id": srv["id"], "name": srv["name"], "note": srv["note"], "notify_offline": bool(srv["notify_offline"]),
@@ -1339,6 +1343,7 @@ def server_summary(conn, srv, now):
         "country_manual": srv["country"], "country_auto": srv["geo_country"],
         "sys": _loads(srv["metrics"]), "info": _loads(srv["sysinfo"]),
         "today": {"rx": td["rx"], "tx": td["tx"]},
+        "month": {"rx": td["mrx"], "tx": td["mtx"]},
         "cycle": {"id": cyc["id"], "start": cyc["start_ts"], "end": cyc["end_ts"],
                   "rx": cyc["rx"], "tx": cyc["tx"], "used": billed(cyc["rx"], cyc["tx"], srv["billing"])},
     }
@@ -1376,13 +1381,19 @@ def network_trend(conn, gid, hours, now):
     # 利用 (server_id, ts) 索引查询，空分组返回空序列。
     ids = "SELECT server_id FROM group_members WHERE group_id=?" if gid else "SELECT id FROM servers"
     rows = conn.execute(f"""
-        SELECT b, SUM(down), SUM(up) FROM (
+        SELECT b, SUM(down), SUM(up), AVG(cpu), MAX(cpu) FROM (
             SELECT ts / ? * ? AS b, TOTAL(rx) / MAX(SUM(elapsed), 1.0) AS down,
-                   TOTAL(tx) / MAX(SUM(elapsed), 1.0) AS up
+                   TOTAL(tx) / MAX(SUM(elapsed), 1.0) AS up,
+                   TOTAL(cpu_sum) / NULLIF(SUM(n), 0) AS cpu
             FROM metrics_minute WHERE server_id IN ({ids}) AND ts BETWEEN ? AND ?
             GROUP BY server_id, b
         ) GROUP BY b ORDER BY b""", (step, step, *((gid,) if gid else ()), start, now))
-    return {"start": start, "step": step, "points": [[t, round(rx), round(tx)] for t, rx, tx in rows]}
+    points, cpu = [], []
+    for t, rx, tx, mean, peak in rows:
+        points.append([t, round(rx), round(tx)])
+        if mean is not None:
+            cpu.append([t, round(mean, 1), round(peak, 1)])
+    return {"start": start, "step": step, "points": points, "cpu": cpu}
 
 
 def _parse_day(v):

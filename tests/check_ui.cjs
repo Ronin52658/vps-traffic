@@ -166,5 +166,30 @@ async function checkDashboard() {
   await run("loadTrend()");
   assert.equal(queue.length,0);
   console.log("PASS 卡片容量、搜索、趋势按分组切换及旧请求隔离");
+  run(`GROUP=0; GROUPS=[{id:1,name:"日本",servers:[1]},{id:2,name:"空",servers:[]}];
+    SERVERS=[
+      {id:1,name:"<Tokyo>",country:"JP",online:true,rate_rx:1024,rate_tx:2048,
+       info:{cores:4},sys:{cpu:20,mem_used:9,mem_total:10,disk_used:3,disk_total:10,procs:45,tcp:23,udp:4},
+       today:{rx:100,tx:20},month:{rx:GiB,tx:GiB},cycle:{used:2*GiB},quota_gb:10},
+      {id:2,name:"Seoul",country:"KR",online:false,rate_rx:90000,sys:{cpu:98},
+       today:{rx:120,tx:10},month:{rx:GiB,tx:0},cycle:{used:3*GiB},quota_gb:0}];
+    renderTiles()`);
+  const content = sel => element("#"+sel).innerHTML.replace(/<[^>]*>/g, " ");
+  assert.match(content("onlineTile"), /50\.0%.*1 离线.*2 地区/s);
+  assert.match(content("nodeStats"), /地区\s+2.*在线率\s+50\.0%/s);
+  assert.match(content("cpuTile"), /峰值 20%.*20\.0%.*&lt;Tokyo&gt;.*4 核 · 45 进程/s);
+  assert.match(content("bandTile"), /1\.00 KB\/s.*2\.00 KB\/s.*TCP 23 · UDP 4/s);
+  assert.match(content("monthTile"), /3\.00 GB.*今日 250 B/s);
+  assert.match(content("highLoad"), /1 高载/);
+  assert.match(content("cluster"), /40%.*90%.*内存.*30%.*硬盘.*20%.*流量/s);
+  run("GROUP=1;renderTiles()");
+  assert.match(content("onlineTile"), /100\.0%.*全在线/s);
+  assert.match(content("monthTile"), /2\.00 GB.*今日 120 B/s);
+  assert.equal(run("recentStatus.length"), 1);
+  run("GROUP=2;renderTiles()");
+  assert.match(content("onlineTile"), /暂无节点/);
+  assert.match(content("cluster"), /未知/);
+  assert.doesNotMatch(content("cluster")+content("nodeStats"), /NaN|Infinity/);
+  console.log("PASS 总览分组、离线节点、月度流量、峰值名称转义、负载与空数据");
 }
 check().then(checkOrder).then(checkMounts).then(checkDashboard).catch(e=>{ console.error(e); process.exitCode=2; });

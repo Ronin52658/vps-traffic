@@ -287,6 +287,32 @@ class PanelTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 vt.network_trend(db, 0, 0, T)
 
+    def test_25_overview_month(self):
+        """面板时区自然月收发独立于今日和仅上行计费。"""
+        with vt.txn() as db:
+            db.execute("UPDATE servers SET billing='out' WHERE id=1")
+        self.report(T-60, 100, tx=15)
+        self.report(T+1, 200, tx=20)
+        self.report(T+86401, 300, tx=30)
+        view = self.summary(T+86402)
+        self.assertEqual(view["today"], {"rx":300, "tx":30})
+        self.assertEqual(view["month"], {"rx":500, "tx":50})
+        self.assertEqual(view["cycle"]["used"], 50)
+        self.assertEqual(self.summary(T+31*86400)["month"], {"rx":0, "tx":0})
+
+    def test_26_overview_cpu(self):
+        """先求每台节点的采样均值，再求分组平均与最高值。"""
+        with vt.txn() as db:
+            db.execute("INSERT INTO servers(name,token,created_at) VALUES('second','second',?)", (T,))
+            db.execute("INSERT INTO server_groups(name) VALUES('test')")
+            vt.set_group_members(db, 1, [1])
+            db.executemany("INSERT INTO metrics_minute(server_id,ts,cpu_sum,n) VALUES(?,?,?,?)",
+                           [(1,T,90,3), (1,T+60,10,1), (2,T,80,1), (2,T+180,0,0)])
+            self.assertEqual(vt.network_trend(db, 0, 1, T+180)["cpu"], [[T,55,80], [T+60,10,10]])
+            self.assertEqual(vt.network_trend(db, 0, 6, T+180)["cpu"], [[T,52.5,80]])
+            self.assertEqual(vt.network_trend(db, 1, 6, T+180)["cpu"], [[T,25,25]])
+            self.assertEqual(vt.network_trend(db, 2, 6, T+180)["cpu"], [])
+
     def test_22_sample_peaks(self):
         """同批补报逐条取上下行峰值，重复样本和无有效时长的数据不抬高峰值。"""
         self.assertIsNone(self.summary(T)["peak_rx"])

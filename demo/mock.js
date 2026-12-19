@@ -179,7 +179,11 @@
   function summary(s, now) {
     const c = curCycle(s, now), t0 = dayStart(now);
     let rx = 0, tx = 0;
-    for (const [ts, v] of s.hourly) if (ts >= t0) { rx += v[0]; tx += v[1]; }
+    const m0 = t0 - (ld(now).d - 1) * D, month = {rx:0,tx:0};
+    for (const [ts, v] of s.hourly) if (ts >= m0) {
+      month.rx += v[0]; month.tx += v[1];
+      if (ts >= t0) { rx += v[0]; tx += v[1]; }
+    }
     const online = s.last_seen > 0 && now - s.last_seen <= 180;
     return {
       id: s.id, name: s.name, note: s.note, quota_gb: s.quota_gb, billing: s.billing, reset_type: s.reset_type,
@@ -188,7 +192,7 @@
       rate_rx: online ? s.rate_rx : 0, rate_tx: online ? s.rate_tx : 0, iface: s.iface || "", hostname: s.hostname || "",
       ip: s.ip || "", country: s.countryManual || s.country || "", country_manual: s.countryManual || "", country_auto: s.country || "", sys: sysOf(s, online ? now : s.last_seen),
       info: s.sysSpec ? {os: s.sysSpec.os, kernel: s.sysSpec.kernel, arch: s.sysSpec.arch, cpu_model: s.sysSpec.cpu_model, cores: s.sysSpec.cores, virt: s.sysSpec.virt} : null,
-      today: {rx, tx}, cycle: {id: c.id, start: c.start, end: c.end, rx: c.rx, tx: c.tx, used: billed(c.rx, c.tx, s.billing)},
+      today: {rx, tx}, month, cycle: {id: c.id, start: c.start, end: c.end, rx: c.rx, tx: c.tx, used: billed(c.rx, c.tx, s.billing)},
     };
   }
 
@@ -276,21 +280,25 @@ const keepLogin = on => { try { on ? localStorage.setItem(LS_KEY, String(Date.no
     }
     if (path === "/api/trend") {
       const hours = +qs.get("hours"), gid = +qs.get("group"), g = GR.find(x => x.id === gid);
-      const step = {1:60, 6:180, 24:720}[hours], start = now - now % step - hours * 3600, points = [];
+      const step = {1:60, 6:180, 24:720}[hours], start = now - now % step - hours * 3600, points = [], cpu = [];
       if (!step) throw new Error("时段无效");
       const members = S.filter(s => s.sysSpec && (!gid || g?.servers.includes(s.id)));
       for (let t = start; t <= now; t += step) {
         const active = members.filter(s => !s.offlineAgo || t <= s.last_seen);
         if (!active.length) continue;
         let rx = 0, tx = 0;
+        let sum = 0, peak = 0;
         for (const s of active) {
           const m = metricAt(s, t);
+          sum += m.cpu;
+          peak = Math.max(peak, m.cpu);
           rx += m.rx_rate;
           tx += m.tx_rate;
         }
         points.push([t, rx, tx]);
+        cpu.push([t, sum / active.length, peak]);
       }
-      return R(200, {start, step, points});
+      return R(200, {start, step, points, cpu});
     }
     if (path === "/api/servers") {
       if (method === "GET") return R(200, S.map(s => summary(s, now)));
