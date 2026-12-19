@@ -147,6 +147,15 @@
     return out;
   }
 
+  // 从演示监控曲线初始化历史峰值，再随实时采样更新。
+  function updatePeaks(s, m) {
+    s.peak_rx = Math.max(s.peak_rx || 0, m.rx_rate);
+    s.peak_tx = Math.max(s.peak_tx || 0, m.tx_rate);
+  }
+  for (const s of S) {
+    const end = s.last_seen - s.last_seen % 60;
+    for (let t = end - 7 * D; t <= end; t += 60) updatePeaks(s, metricAt(s,t));
+  }
   function tick() {
     const now = nowS(), dt = now - lastTick;
     if (dt <= 0) return;
@@ -157,6 +166,7 @@
       const base = s.avg * (s.boost ? s.boost[1] : 1) * GiB * W[h] / H;
       const mt = metricAt(s, now);
       s.rate_rx = mt.rx_rate; s.rate_tx = mt.tx_rate;
+      updatePeaks(s, mt);
       const rx = Math.round(s.rate_rx * Math.min(dt, 600)), tx = Math.round(s.rate_tx * Math.min(dt, 600));
       const hb = now - now % H, cell = s.hourly.get(hb) || [0, 0];
       s.hourly.set(hb, [cell[0] + rx, cell[1] + tx]);
@@ -174,6 +184,7 @@
     return {
       id: s.id, name: s.name, note: s.note, quota_gb: s.quota_gb, billing: s.billing, reset_type: s.reset_type,
       reset_day: s.reset_day, interval_days: s.interval_days, anchor: s.anchor, online, last_seen: s.last_seen,
+      peak_rx: s.peak_rx ?? null, peak_tx: s.peak_tx ?? null,
       rate_rx: online ? s.rate_rx : 0, rate_tx: online ? s.rate_tx : 0, iface: s.iface || "", hostname: s.hostname || "",
       ip: s.ip || "", country: s.countryManual || s.country || "", country_manual: s.countryManual || "", country_auto: s.country || "", sys: sysOf(s, online ? now : s.last_seen),
       info: s.sysSpec ? {os: s.sysSpec.os, kernel: s.sysSpec.kernel, arch: s.sysSpec.arch, cpu_model: s.sysSpec.cpu_model, cores: s.sysSpec.cores, virt: s.sysSpec.virt} : null,

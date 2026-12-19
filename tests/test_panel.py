@@ -287,6 +287,50 @@ class PanelTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 vt.network_trend(db, 0, 0, T)
 
+    def test_22_sample_peaks(self):
+        """同批补报逐条取上下行峰值，重复样本和无有效时长的数据不抬高峰值。"""
+        self.assertIsNone(self.summary(T)["peak_rx"])
+        self.batch(T+10, (1,T,T+2,25000000,200), (2,T+2,T+10,800,4000000))
+        self.batch(T+20, (2,T+8,T+9,99999999,99999999), (3,T+10,T+20,1500,1000))
+        self.batch(T+21, (4,T+20,T+20,99999999,99999999))
+        self.batch(T+22, (5,T+21,T+31,1000,1000000))
+        view = self.summary(T+22)
+        self.assertEqual((view["peak_rx"], view["peak_tx"]), (12500000,500000))
+        path = vt.export_backup()
+        self.batch(T+25, (6,T+22,T+25,60000000,9000000))
+        self.assertEqual(self.summary(T+25)["peak_rx"],20000000)
+        vt.restore_backup(path)
+        vt.init_db()
+        offline = self.summary(T+86400)
+        self.assertFalse(offline["online"])
+        self.assertEqual((offline["peak_rx"],offline["peak_tx"]), (12500000,500000))
+
+    def test_23_peak_migration(self):
+        """旧库只需扫描一次分钟记录，离线机器保留已有峰值。"""
+        with vt.txn() as db:
+            db.execute("DROP TABLE servers")
+            db.executescript(vt.SCHEMA)
+            db.executemany("INSERT INTO servers(name,token,created_at,rate_tx) VALUES(?,?,?,?)",
+                           [("first","a",T,420), ("second","b",T,0), ("empty","c",T,0)])
+            db.executemany("INSERT INTO metrics_minute(server_id,ts,rx,tx,elapsed) VALUES(?,?,?,?,?)",
+                           [(1,T,6000,600,60),(1,T+60,3000,120,5),(1,T+120,9999999,9999999,0),
+                            (2,T,30000,15000,3)])
+            vt.migrate(db)
+            db.execute("DELETE FROM metrics_minute")
+            vt.migrate(db)
+            peaks = [tuple(r) for r in db.execute("SELECT peak_rx,peak_tx FROM servers ORDER BY id")]
+            self.assertEqual(peaks, [(600,420),(10000,5000),(None,None)])
+
+    def test_24_legacy_peak(self):
+        """旧 Agent 通过上报间隔计算，跨月后保留，实际零网速可与未上报区分。"""
+        self.report(T-10,10000)
+        self.assertIsNone(self.summary(T-10)["peak_rx"])
+        self.report(T-5,500,tx=0)
+        self.report(T+1,60,tx=0)
+        view = self.summary(T+1)
+        self.assertEqual((view["peak_rx"],view["peak_tx"]),(100,0))
+        self.assertEqual(view["cycle"]["rx"],60)
+
     def test_16_legacy_schema(self):
         """旧分钟表自动添加时长字段并保留旧数据"""
         with vt.txn() as db:

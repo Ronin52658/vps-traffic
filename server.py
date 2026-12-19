@@ -297,6 +297,8 @@ CREATE TABLE IF NOT EXISTS latency_minute(
 
 # 旧版数据库或旧备份缺的字段，启动和还原时自动补上
 SERVER_COLUMNS = {
+    "peak_rx": "REAL",
+    "peak_tx": "REAL",
     "notify_offline": "INTEGER NOT NULL DEFAULT 1",
     "alive_state": "TEXT NOT NULL DEFAULT ''",
     "metrics": "TEXT NOT NULL DEFAULT ''",
@@ -321,6 +323,19 @@ def migrate(conn):
             conn.execute(f"ALTER TABLE servers ADD COLUMN {col} {decl}")
     if "elapsed" not in {r[1] for r in conn.execute("PRAGMA table_info(metrics_minute)")}:
         conn.execute("ALTER TABLE metrics_minute ADD COLUMN elapsed REAL NOT NULL DEFAULT 60")
+    if not {"peak_rx", "peak_tx"} <= have:
+        # 只在升级旧库时读取已有的分钟记录，后续的峰值不受明细清理和周期重置影响。
+        for direction in ("rx", "tx"):
+            if "peak_" + direction not in have:
+                conn.execute(f"""
+                    UPDATE servers SET peak_{direction}=(
+                        SELECT MAX(speed) FROM (
+                            SELECT rate_{direction} AS speed WHERE rate_{direction}>0
+                            UNION ALL
+                            SELECT {direction} * 1.0 / MAX(elapsed, 1.0)
+                            FROM metrics_minute WHERE server_id=servers.id AND elapsed>0
+                        ) WHERE typeof(speed) IN ('real','integer') AND speed BETWEEN 0 AND ?
+                    )""", (2 * MAX_DELTA,))
     # 旧版允许填 Infinity 之类的额度，会让网页解析失败：改成不限额
     for t in ("servers", "cycles"):
         conn.execute(f"UPDATE {t} SET quota_gb=0 WHERE NOT (quota_gb BETWEEN 0 AND ?)", (MAX_QUOTA_GB,))
@@ -943,9 +958,9 @@ def note_ip(conn, srv, ip, now):
 
 
 def report_samples(conn, sid, body, now, rx, tx):
-    """旧 Agent 继续按收到时间计量。新 Agent 只接受尚未入账的有序样本。"""
+    """返回尚未入账的样本及其上下行峰值（字节/秒），旧 Agent 用上报间隔另算。"""
     if "samples" not in body:
-        return [(now, now, rx, tx)]
+        return [(now, now, rx, tx)], (None, None)
     stream, rows = body.get("stream"), body["samples"]
     if not isinstance(stream, str) or not re.fullmatch(r"[a-f0-9]{32}", stream):
         raise ValueError("invalid stream")
@@ -954,6 +969,7 @@ def report_samples(conn, sid, body, now, rx, tx):
     cursor = conn.execute("SELECT seq FROM report_cursor WHERE server_id=? AND stream=?", (sid, stream)).fetchone()
     last = cursor[0] if cursor else 0
     result = []
+    peak_rx = peak_tx = None
     previous = 0
     total_rx = total_tx = 0
     for row in rows:
@@ -969,6 +985,11 @@ def report_samples(conn, sid, body, now, rx, tx):
             continue
         if not now - HOURLY_KEEP_DAYS * 86400 <= end <= now + 300:
             start = end = now
+        # 补报时逐条取峰值。使用采样原始时长，避免时钟略快时截短分母，放大峰值。
+        duration = end - start
+        if 0 < duration <= 3600:
+            peak_rx = max(peak_rx or 0, down / duration)
+            peak_tx = max(peak_tx or 0, up / duration)
         end = min(end, now)
         # 长期停机时没有中间采样，无法可靠拆分，按采样结束时刻入账。
         if not 0 <= end - start <= 3600:
@@ -979,7 +1000,7 @@ def report_samples(conn, sid, body, now, rx, tx):
     if result:
         conn.execute("""INSERT INTO report_cursor(server_id,stream,seq) VALUES(?,?,?)
                         ON CONFLICT(server_id,stream) DO UPDATE SET seq=excluded.seq""", (sid, stream, previous))
-    return result
+    return result, (peak_rx, peak_tx)
 
 
 def credit_traffic(conn, srv, current, sample):
@@ -1032,7 +1053,7 @@ def handle_report(token, body, ip=""):
             note_ip(conn, srv, ip, now)
             return 200, {"ok": True}
         try:
-            samples = report_samples(conn, srv["id"], body, now, rx, tx)
+            samples, (peak_rx, peak_tx) = report_samples(conn, srv["id"], body, now, rx, tx)
         except ValueError as e:
             return 400, {"error": str(e)}
         if not samples:
@@ -1054,10 +1075,15 @@ def handle_report(token, body, ip=""):
         measured = sum(end - start for start, end, _, _ in samples)
         elapsed = measured or (gap if 0.5 <= gap <= 3600 else 0)
         rr, rt = (rx / elapsed, tx / elapsed) if elapsed else (0, 0)
+        if "samples" not in body and elapsed:
+            peak_rx, peak_tx = rr, rt
         ver = str(body.get("agent", ""))
         ver = ver if re.fullmatch(r"[0-9a-f]{12}", ver) else ""     # 旧版 Agent 不带版本号
-        conn.execute("UPDATE servers SET last_seen=?, rate_rx=?, rate_tx=?, iface=?, hostname=?, public_ip=?, agent_ver=? WHERE id=?",
-                     (now, rr, rt, iface, host, ip[:64], ver, srv["id"]))
+        conn.execute("""UPDATE servers SET last_seen=?, rate_rx=?, rate_tx=?, iface=?, hostname=?, public_ip=?, agent_ver=?,
+                          peak_rx=?, peak_tx=? WHERE id=?""",
+                     (now, rr, rt, iface, host, ip[:64], ver,
+                      srv["peak_rx"] if peak_rx is None else max(peak_rx, srv["peak_rx"] or 0),
+                      srv["peak_tx"] if peak_tx is None else max(peak_tx, srv["peak_tx"] or 0), srv["id"]))
         if ip:
             note_ip(conn, srv, ip, now)
         raw_sys = body.get("sys")
@@ -1301,6 +1327,7 @@ def server_summary(conn, srv, now):
         "interval_days": srv["interval_days"], "anchor": srv["anchor"] or anchor_date(srv).isoformat(),
         "online": online, "last_seen": srv["last_seen"],
         "rate_rx": srv["rate_rx"] if online else 0, "rate_tx": srv["rate_tx"] if online else 0,
+        "peak_rx": srv["peak_rx"], "peak_tx": srv["peak_tx"],
         "iface": srv["iface"], "hostname": srv["hostname"],
         "ip": srv["public_ip"], "country": srv["country"] or srv["geo_country"],
         "agent_ver": srv["agent_ver"],
@@ -1674,7 +1701,7 @@ def normalize_restored(conn):
         conn.execute("""UPDATE servers SET name=?, note=?, token=?, quota_gb=?, billing=?, reset_type=?, reset_day=?,
                           interval_days=?, anchor=?, sort=?, created_at=?, last_seen=?, rate_rx=?, rate_tx=?, iface=?,
                           hostname=?, metrics=?, sysinfo=?, public_ip=?, country=?, geo_ip=?, geo_country=?,
-                          ip4=?, ip6=?, ip4_at=?, ip6_at=?, agent_ver=? WHERE id=?""",
+                          ip4=?, ip6=?, ip4_at=?, ip6_at=?, agent_ver=?, peak_rx=?, peak_tx=? WHERE id=?""",
                      (name, txt(r["note"], 200), token, q,
                       r["billing"] if r["billing"] in VALID_BILLING else "sum",
                       r["reset_type"] if r["reset_type"] in VALID_RESET else "monthly",
@@ -1686,6 +1713,7 @@ def normalize_restored(conn):
                       _ip_or_empty(r["public_ip"]), cc(r["country"]), _ip_or_empty(r["geo_ip"]), cc(r["geo_country"]),
                       _ip_or_empty(r["ip4"]), _ip_or_empty(r["ip6"]), _int_in(r["ip4_at"], 0, 2 ** 40, 0), _int_in(r["ip6_at"], 0, 2 ** 40, 0),
                       r["agent_ver"] if isinstance(r["agent_ver"], str) and re.fullmatch(r"[0-9a-f]{12}", r["agent_ver"]) else "",
+                      _num(r["peak_rx"], hi=2 * MAX_DELTA), _num(r["peak_tx"], hi=2 * MAX_DELTA),
                       r["id"]))
     # 离线通知：开关只能是 0/1；在线状态一律清空，等 Agent 重新上报，避免还原后误报离线/上线
     conn.execute("UPDATE servers SET notify_offline=CASE WHEN notify_offline=0 THEN 0 ELSE 1 END, alive_state=''")

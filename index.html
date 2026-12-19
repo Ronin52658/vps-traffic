@@ -176,8 +176,17 @@ em.unit,.tile em{font:500 13px/1.3 "Segoe UI",sans-serif;color:var(--muted);marg
 .res .lv0{background:var(--blue)}
 .res>div:nth-child(2) .lv0{background:var(--tx)}
 .res>div:nth-child(3) .lv0{background:var(--ok)}
-.quota .mini{height:7px;margin:8px 0}
-.quota b{font-weight:600}.subtle{font-weight:400;color:var(--muted)}.res .v{white-space:pre}
+.usage-band{display:grid;grid-template-columns:minmax(0,1fr) max(102px,33%);gap:14px;align-items:center}
+.quota{min-width:0}
+.quota .k{flex-wrap:wrap;gap:2px 5px}
+.quota .k b{font-size:12px;white-space:normal;overflow-wrap:anywhere}
+.quota .mini{height:6px;margin:8px 0}
+.peak{display:grid;gap:2px;padding-left:13px;border-left:1px solid var(--line);font-size:12px;line-height:1.45}
+.peak small{font-size:12px;color:var(--muted)}
+.peak b{font-weight:600;white-space:nowrap;display:flex;gap:4px;align-items:center}
+.peak .icon{width:14px;height:14px;stroke-width:2.25}
+.peak .unit{font-size:11px;font-weight:500}
+.quota b{font-weight:600}.res .v{white-space:pre}
 .res>div{min-width:0}
 .res .k{flex-wrap:wrap;gap:0 3px}
 .quota .sub{font-size:11.5px;display:flex;justify-content:space-between;gap:5px;flex-wrap:wrap}
@@ -187,13 +196,15 @@ em.unit,.tile em{font:500 13px/1.3 "Segoe UI",sans-serif;color:var(--muted);marg
 .transfer small{font-size:11px;color:var(--muted);margin-left:5px}
 .transfer .icon{margin-right:4px}
 .list.compact{grid-template-columns:1fr;gap:8px}
-.compact .row{display:grid;align-items:center;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr) minmax(0,1fr) auto;gap:24px;padding:13px 18px}
+.compact .row{display:grid;align-items:center;grid-template-columns:minmax(0,.8fr) minmax(0,1.15fr) minmax(286px,1.15fr) auto;gap:24px;padding:13px 18px}
 .compact .row-head,.compact .transfer{flex-direction:column;gap:3px;align-items:flex-start}
 .compact .transfer{border:0;margin:0;padding:0;min-width:126px}
 .compact .machine:not(:has(.warn)),.compact .transfer small{display:none}
 .compact .identity,.compact .server-id{max-width:100%}
 .compact .res{--resource-gap:12px}
 .compact .quota .sub{font-size:11px}
+.compact .usage-band{gap:10px}
+.compact .peak{padding-left:10px}
 /* 详情：信息格 */
 .info{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:12px}
 .mount-list{display:grid;gap:12px;margin-top:14px}
@@ -421,7 +432,7 @@ html[data-mode="light"] tbody tr:nth-child(even){background:#f3f6fa}
   .compact .transfer{grid-column:auto;border:0;flex-direction:column;padding:0}
   .compact .row-head{align-items:center;flex-direction:row}
   .compact .row-head,.compact .transfer{grid-column:1}
-  .compact .quota,.compact .res{grid-column:2}
+  .compact .usage-band,.compact .res{grid-column:2}
   .compact .res{grid-row:1}
 }
 @media(max-width:760px){
@@ -455,7 +466,7 @@ html[data-mode="light"] tbody tr:nth-child(even){background:#f3f6fa}
 @media(max-width:705px){
   .list{grid-template-columns:minmax(0,1fr)}
   .compact .row{display:flex;gap:7px;padding:12px;align-items:stretch}
-  .compact .res .v,.compact .quota .sub,.compact .transfer small{display:none}
+  .compact .res .v,.compact .transfer small{display:none}
   .compact .transfer{flex-direction:row}
   .compact .quota .mini{height:4px;margin:3px 0}
   .compact .name{font-size:14px}
@@ -497,6 +508,9 @@ html[data-mode="light"] tbody tr:nth-child(even){background:#f3f6fa}
   .row{padding:13px}
   .transfer small{display:block;margin-left:19px}
   .res{--resource-gap:7px}
+  .usage-band{gap:10px;grid-template-columns:minmax(0,1fr) 98px}
+  .peak{padding-left:9px}
+  .quota .sub{font-size:11px}
   .res .k,.res .k b,.v{font-size:11px}
   .tile{padding:10px}
   .tile strong{font-size:19px}
@@ -704,6 +718,32 @@ function resCell(label, pct, sub) {
     ${mini(pct || 0, lv(pct || 0))}<div class="v" title="${sub}">${sub}</div></div>`;
 }
 
+// 监控速率以字节/秒保存。带宽用十进制比特率，与底部实时传输速率区分。
+function bandwidth(rate) {
+  if (!Number.isFinite(rate) || rate < 0) return "—";
+  if (!rate) return "0 Mbps";
+  let n = rate * 8, i = 0;
+  const units = ["bps","Kbps","Mbps","Gbps","Tbps"];
+  while (n >= 999.5 && i < units.length - 1) { n /= 1000; i++; }
+  return `${+n.toFixed(n >= 100 ? 0 : n >= 10 ? 1 : 2)} ${units[i]}`;
+}
+function quotaText(used, gb) {
+  const amount = fb(used);
+  if (!(gb > 0)) return amount;
+  return `${amount.replace(/ GB$/, "")} / ${+gb} GB`;
+}
+function peakBandwidth(s) {
+  const item = (rate, cls, label, icon) => {
+    const text = bandwidth(rate), [value, unit] = text.split(" ");
+    return `<b class="${cls}" aria-label="${label}峰值 ${text}">${icon}${value}${unit ? `<span class="unit">${unit}</span>` : ""}</b>`;
+  };
+  return `<div class="peak" title="历史实测峰值，分别记录最高下行和上行速率。实际套餐限速可能更高。">
+    <small>最大带宽</small>
+    ${item(s.peak_rx, "rx", "下行", downIcon)}
+    ${item(s.peak_tx, "tx", "上行", upIcon)}
+  </div>`;
+}
+
 function card(s) {
   const y = s.online ? s.sys : null, i = s.info || {}, k = cycleInfo(s);
   const memP = y?.mem_total ? pctOf(y.mem_used, y.mem_total) : null;
@@ -727,13 +767,16 @@ function card(s) {
       ${resCell("内存", memP, memP == null ? "—" : usedOf(y.mem_used, y.mem_total))}
       ${resCell(disks > 1 ? `硬盘 · ${disks} 卷` : "硬盘", diskP, diskP == null ? "—" : usedOf(y.disk_used, y.disk_total))}
     </div>
-    <div class="quota">
-      <div class="k"><span>周期流量</span><b>${fb(k.c.used)} <span class="subtle">/ ${k.quota > 0 ? +s.quota_gb + " GB" : "∞"}</span></b></div>
-      <div class="mini" title="竖线标记当前周期的时间进度">
-        ${k.quota > 0 ? `<span class="${k.hot ? "lv2" : lv(k.pct)}" style="width:${clamp(k.pct)}%"></span>` : ""}
-        ${k.timePct != null && k.quota > 0 ? `<span class="knob" style="left:${k.timePct}%"></span>` : ""}
+    <div class="usage-band">
+      <div class="quota">
+        <div class="k"><span>周期流量</span><b>${quotaText(k.c.used,s.quota_gb)}</b></div>
+        <div class="mini" title="竖线标记当前周期的时间进度">
+          ${k.quota > 0 ? `<span class="${k.hot ? "lv2" : lv(k.pct)}" style="width:${clamp(k.pct)}%"></span>` : ""}
+          ${k.timePct != null && k.quota > 0 ? `<span class="knob" style="left:${k.timePct}%"></span>` : ""}
+        </div>
+        <div class="sub"><span class="${k.hot ? "pace-hot" : ""}">${k.pct == null ? "不限量" : k.pct.toFixed(1) + "%"} · ${BILLING[s.billing]}</span><span title="${fd(k.c.end)}">${reset}</span></div>
       </div>
-      <div class="sub"><span class="${k.hot ? "pace-hot" : ""}">${k.pct == null ? "不限量" : k.pct.toFixed(1) + "%"} · ${BILLING[s.billing]}</span><span title="${fd(k.c.end)}">${reset}</span></div>
+      ${peakBandwidth(s)}
     </div>
     <div class="transfer">
       <div title="实时下行 / 本周期下行"><b class="rx">${downIcon}${s.online ? fr(s.rate_rx) : "—"}</b><small>${fb(k.c.rx)}</small></div>
@@ -1079,6 +1122,7 @@ function monitorInfo(s) {
     ["架构 / 虚拟化", [i.arch, i.virt && i.virt !== "none" ? i.virt : (i.virt === "none" ? "物理机" : "")].filter(Boolean).join(" / ")],
     ...(s.ip4 || s.ip6 ? [["IPv4", s.ip4], ["IPv6", s.ip6]] : [["IP", s.ip]]),
     ["Agent 版本", s.last_seen ? `${s.agent_ver || "旧版"}${s.agent_outdated ? "（需更新）" : s.agent_ver ? "（最新）" : ""}` : ""], ["运行时间", y ? durText(y.uptime) : ""], ["主机名", s.hostname], ["网卡", s.iface],
+    ["历史下行峰值", bandwidth(s.peak_rx)], ["历史上行峰值", bandwidth(s.peak_tx)],
   ];
   const nowItems = [
     ["CPU", y && y.cpu != null ? `${y.cpu.toFixed(1)}%` : ""],

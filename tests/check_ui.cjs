@@ -131,6 +131,14 @@ function checkMounts() {
   console.log("PASS 本地安装、已发布版本安装命令");
 }
 async function checkDashboard() {
+  assert.equal(run("bandwidth(null)"), "—");
+  assert.equal(run("bandwidth(0)"), "0 Mbps");
+  assert.equal(run("bandwidth(12500000)"), "100 Mbps");
+  assert.equal(run("bandwidth(125000000)"), "1 Gbps");
+  assert.equal(run("bandwidth(12500)"), "100 Kbps");
+  assert.equal(run("quotaText(1.5*GiB,2000)"), "1.50 / 2000 GB");
+  const offline = run('card({id:4,name:"test",online:false,peak_rx:12500000,peak_tx:1250000,cycle:{used:0,rx:0,tx:0},quota_gb:100,billing:"sum"})');
+  assert.match(offline, /usage-band.*周期流量.*最大带宽.*下行峰值 100 Mbps.*上行峰值 10 Mbps.*transfer/s);
   assert.equal(run("usedOf(1.5*GiB,2*GiB)"), "1.5 / 2 GB");
   assert.equal(run("usedOf(GiB/2,2*GiB)"), "512MB / 2GB");
   run(`GROUP=0; GROUPS=[]; SERVERS=[{id:3,name:"<Tokyo>",ip6:"2001:db8::7",online:true,rate_rx:1024,
