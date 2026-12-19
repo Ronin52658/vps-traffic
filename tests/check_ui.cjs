@@ -154,6 +154,33 @@ async function checkDashboard() {
   run("renderCards();renderTiles()");
   assert.match(element("#list").innerHTML, /&lt;Tokyo&gt;/);
   assert.match(element("#speeds").innerHTML, /KB\/s/);
+  // 模拟一张获得焦点的卡片，轮询更新后仍应保留原按钮和文字节点。
+  const list = element("#list"), oldHTML = list.innerHTML;
+  const textNode = data => ({nodeType:3,nodeName:"#text",data,isEqualNode:n=>n.data===data});
+  const speed = textNode("1.00 KB/s");
+  const button = {
+    nodeName:"BUTTON",dataset:{id:"3"},childNodes:[speed],isEqualNode:()=>false,
+    getAttributeNames:()=>[], getAttribute:()=>null, setAttribute(k,v){this[k]=v;},
+    focus(){assert.fail("定时刷新不应主动聚焦")}
+  };
+  list.children = [button];
+  ctx.document.activeElement = {closest:()=>button};
+  ctx.document.createElement = tag => {
+    assert.equal(tag,"template");
+    return {set innerHTML(html) {
+      assert.match(html,/2\.00 KB\/s/);
+      this.content = {children:[{nodeName:"BUTTON",attributes:[{name:"title",value:"新速率"}],
+        childNodes:[textNode("2.00 KB/s")]}]};
+    }};
+  };
+  run("SERVERS[0].rate_rx=2048;renderCards()");
+  assert.equal(list.innerHTML,oldHTML);
+  assert.equal(button.title,"新速率");
+  assert.equal(speed.data,"2.00 KB/s");
+  delete list.children;
+  delete ctx.document.createElement;
+  delete ctx.document.activeElement;
+  console.log("PASS 自动刷新保留列表、焦点和卡片节点，原位更新数据");
   element("#search").value = "db8";
   run("renderCards()");
   assert.match(element("#list").innerHTML, /data-id="3"/);

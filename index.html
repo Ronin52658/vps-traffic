@@ -567,6 +567,11 @@ html[data-mode="light"] tbody tr:nth-child(even){background:#f3f6fa}
 }
 @media(max-width:705px){
   .list{grid-template-columns:minmax(0,1fr)}
+  /* 预留 100.0% 的宽度，避免数值进位反复触发换行，导致下方卡片整体位移。 */
+  .res .k b{min-width:6.3ch;text-align:right}
+  .quota .k b{min-width:min(100%,18ch);text-align:right}
+  .quota .sub>span:first-child{min-width:min(100%,14.5ch)}
+  .quick .dash-card{min-height:116px}
   .compact .row{display:flex;gap:7px;padding:12px;align-items:stretch}
   .compact .res .v,.compact .transfer small{display:none}
   .compact .transfer{flex-direction:row}
@@ -614,7 +619,7 @@ html[data-mode="light"] tbody tr:nth-child(even){background:#f3f6fa}
 @media(max-width:355px){
   .live-speed strong{font-size:20px}
   .res .k{display:block}
-  .res b{display:block}
+  .res .k b{display:block;text-align:left}
   .status{font-size:11px}
   .row-head{gap:6px}
   .panel{padding-inline:10px}
@@ -1330,17 +1335,52 @@ function drawTrend(box, {start,step,points}, hours) {
   area.onpointerleave = () => { tip.hidden = true; };
 }
 
+// 保留正在触摸的卡片、焦点和滚动锚点。数值刷新只更新变化的文字和属性。
+function updateCardNode(node, next) {
+  if (node.isEqualNode(next)) return;
+  if (node.nodeName !== next.nodeName) {
+    node.replaceWith(next.cloneNode(true));
+    return;
+  }
+  if (node.nodeType === 3) {
+    node.data = next.data;
+    return;
+  }
+  for (const name of node.getAttributeNames()) {
+    if (!next.hasAttribute(name)) node.removeAttribute(name);
+  }
+  for (const {name, value} of next.attributes) {
+    if (node.getAttribute(name) !== value) node.setAttribute(name, value);
+  }
+  // 上线、增加配额等操作可能增减子节点，只替换相应的小块。
+  if (node.childNodes.length !== next.childNodes.length) {
+    node.replaceChildren(...next.childNodes);
+    return;
+  }
+  for (let i = 0; i < next.childNodes.length; i++) {
+    updateCardNode(node.childNodes[i], next.childNodes[i]);
+  }
+}
+
 function renderCards() {
   const el = $("#list"), sv = visibleServers(), q = $("#search").value.trim().toLowerCase();
   const rows = q ? sv.filter(s=>[s.name,s.ip,s.ip4,s.ip6,s.hostname].some(v=>v?.toLowerCase().includes(q))) : sv;
-  const focusId = document.activeElement?.closest?.(".row")?.dataset.id;
+  // 同一批服务器定时刷新时不清空列表，也不调用 focus() 干预手机惯性滚动。
+  if (rows.length && el.children?.length === rows.length &&
+      rows.every((s,i) => el.children[i].dataset.id === String(s.id))) {
+    const template = document.createElement("template");
+    template.innerHTML = rows.map(card).join("");
+    for (let i = 0; i < rows.length; i++) {
+      updateCardNode(el.children[i], template.content.children[i]);
+    }
+    return;
+  }
   el.innerHTML = rows.length ? rows.map(card).join("")
     : sv.length ? `<div class="card empty">当前分组中没有匹配的服务器</div>`
     : SERVERS.length ? `<div class="card empty">“${esc(curGroup().name)}”分组里还没有服务器。到“设置”→“分组”里添加。</div>`
     : `<div class="card empty">还没有服务器。打开“设置”，点击“新增服务器”获取安装命令。</div>`;
   el.querySelectorAll(".row").forEach(b => {
     b.onclick = () => openDetail(+b.dataset.id);
-    if (b.dataset.id === focusId) b.focus({preventScroll:true});
   });
 }
 function renderList() {
