@@ -161,3 +161,71 @@ test("网页刷新按设置计时，最快 1 秒，后台暂停",async()=>{
   await run("document.hidden=false; liveTick()");
   assert.equal(run("calls"),1);
 });
+
+const latency = (seconds,ms) => ({
+  start:1796054400-seconds,end:1796054400,bucket:60,
+  tasks:[{id:1,name:"test",kind:"icmp",host:"sample.invalid",interval:60,
+    stats:{last:ms,last_loss:0,loss:0,jitter:0,error:false},points:[]}]
+});
+
+test("延迟查询切换时段、节点后，旧数据与旧错误均不写回",async()=>{
+  const {run,queue,get} = setup();
+  const first = run('CUR=1;TAB="latency";loadLatency()');
+  const second = run('LAT.range="24h";loadLatency(true)');
+  queue[1].resolve(latency(86400,20));
+  await second;
+  queue[0].resolve(latency(3600,80));
+  await first;
+  assert.equal(run("LAT.data.end-LAT.data.start"),86400);
+  const stale = run("loadLatency()");
+  const next = run("++detailSeq;CUR=2;loadLatency()");
+  queue[3].resolve(latency(86400,35));
+  await next;
+  queue[2].reject(new Error("old"));
+  await stale;
+  assert.match(get("#latBody").innerHTML,/35\.0ms/);
+  const latest = run("loadLatency()");
+  queue[4].reject(new Error("current"));
+  await latest;
+  assert.match(get("#latBody").innerHTML,/current/);
+});
+
+test("监控图回到同一时段后忽略先前的响应和错误",async()=>{
+  const {run,queue,get} = setup();
+  const first = run('CUR=1;MRANGE="1h";loadCharts()');
+  const middle = run('MRANGE="6h";loadCharts()');
+  const last = run('MRANGE="1h";loadCharts()');
+  queue[2].resolve([{ts:10,cpu:10},{ts:20,cpu:80}]);
+  await last;
+  queue[0].resolve([{ts:10,cpu:10},{ts:20,cpu:25}]);
+  queue[1].reject(new Error("old"));
+  await Promise.all([first,middle]);
+  assert.match(get("#charts").innerHTML,/>80\.0%<\/span>/);
+  const error = run("loadCharts()");
+  queue[3].reject(new Error("current"));
+  await error;
+  assert.match(get("#charts").innerHTML,/current/);
+});
+
+test("速率和丢包率区分缺测与零值",()=>{
+  const {run,get} = setup();
+  assert.equal(run("splitUnit(fr(null))"),"—");
+  assert.equal(run("fr(0)"),"0 B/s");
+  for (const loss of [null,0]) {
+    const d = latency(3600,20);
+    if (loss == null) d.tasks[0].stats = {error:true,loss:null,last:null,last_loss:null,jitter:null};
+    d.tasks[0].points = [d.start,d.start+60].map(ts=>[ts,loss,loss,loss,loss,Number(loss==null)]);
+    run("LAT.data="+JSON.stringify(d)+";renderLatency()");
+    assert.match(get("#lossChart").innerHTML,loss == null ? /无法统计丢包率/ : /没有丢包/);
+  }
+});
+
+test("夏令时跳过的时间无效，时间重复时取第一次",()=>{
+  const {run} = setup();
+  const parse = v=>run("fromLocalInput("+JSON.stringify(v)+")");
+  assert.equal(parse("2026-03-08T03:30"),Date.parse("2026-03-08T03:30+08:00")/1000);
+  run('META.tz="America/New_York"');
+  assert.equal(parse("2026-03-08T03:30"),Date.parse("2026-03-08T03:30-04:00")/1000);
+  assert.equal(parse("2026-11-01T01:30"),Date.parse("2026-11-01T01:30-04:00")/1000);
+  for (const v of ["","2026-02-30T03:30","2026-03-08T02:30"]) assert.ok(Number.isNaN(parse(v)));
+});

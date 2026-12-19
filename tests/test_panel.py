@@ -445,6 +445,144 @@ class PanelTests(unittest.TestCase):
         with vt.txn() as db:
             self.assertEqual(vt.list_groups(db)[0]["servers"],[1])
 
+    def test_interval_change_survives_restart(self):
+        vt.set_intervals(3, 300)
+        with patch.object(vt, "tg_send") as notify:
+            self.assertEqual(self.report(T)["interval"], 300)
+            vt.set_intervals(3, 60)
+            vt.init_db()
+            vt.check_alive(T+195)
+            self.assertTrue(self.summary(T+195)["online"])
+            self.assertEqual(self.report(T+300)["interval"], 60)
+            vt.flush_recovered()
+            notify.assert_not_called()
+            self.assertTrue(self.summary(T+480)["online"])
+            vt.check_alive(T+481)
+            self.assertFalse(self.summary(T+481)["online"])
+            self.assertEqual(notify.call_count, 1)
+            self.report(T+482)
+            vt.flush_recovered()
+            self.assertEqual(notify.call_count, 2)
+
+    def test_retry_interval(self):
+        a = [1,T,T+3,12,0]
+        self.batch(T+3, a)
+        vt.set_intervals(3, 300)
+        self.assertEqual(self.batch(T+10, a)["interval"], 300)
+        vt.set_intervals(3, 60)
+        self.assertTrue(self.summary(T+640)["online"])
+        self.assertFalse(self.summary(T+641)["online"])
+        self.assertEqual(self.summary(T+641)["cycle"]["rx"], 12)
+
+    def test_duration_cutoff_across_month_and_reset(self):
+        self.report(T-4000)
+        # 结束时刻快一秒。有效的两段在裁剪后均止于月界，超长段按结束点入账。
+        rows = [[i,T+1-d,T+1,d,0] for i,d in enumerate((3599,3600,3601),1)]
+        self.batch(T, *rows)
+        self.batch(T+1, *rows)
+        view = self.summary(T+1)
+        self.assertEqual((view["month"]["rx"], view["cycle"]["rx"]), (3601,3601))
+        with vt.txn() as db:
+            srv = db.execute("SELECT * FROM servers WHERE id=1").fetchone()
+            cyc = vt.ensure_cycle(db,srv,T+4000)
+            vt.close_cycle(db,cyc,"manual",T+4000)
+            db.execute("UPDATE cycles SET end_ts=? WHERE id=?", (T+4000,cyc["id"]))
+            vt.open_cycle(db,srv,T+4000)
+        row = [4,T+400,T+4001,3601,0]
+        self.batch(T+4000, row)
+        self.batch(T+4001, row)
+        self.assertEqual(self.summary(T+4001)["cycle"]["rx"], 3601)
+        with vt.txn() as db:
+            for table in ("cycles", "traffic_hourly"):
+                self.assertEqual(db.execute(f"SELECT SUM(rx) FROM {table}").fetchone()[0],14401)
+
+    def test_no_rate_and_real_zero(self):
+        self.report(T,900,sys={"cpu":10})
+        self.assertIsNone(self.summary(T)["rate_rx"])
+        with vt.txn() as db:
+            self.assertEqual(vt.network_trend(db,0,1,T)["points"], [])
+            self.assertEqual(vt.network_trend(db,0,1,T)["cpu"], [[T,10,10]])
+            for span in ("live","1h"):
+                self.assertIsNone(vt.metrics_series(db,1,span,T)[0]["rx_rate"])
+        self.report(T+3,0,sys={"cpu":10})
+        self.assertEqual(self.summary(T+3)["rate_rx"],0)
+        self.assertEqual(self.summary(T+3)["cycle"]["rx"],900)
+        self.report(T+60,0,stream="a"*32,samples=[[1,T+60,T+60,0,0]],sys={"cpu":20})
+        with vt.txn() as db:
+            self.assertEqual(vt.network_trend(db,0,1,T+60)["points"], [[T,0,0]])
+            self.assertEqual(vt.network_trend(db,0,1,T+60)["cpu"][-1], [T+60,20,20])
+            self.assertIsNone(vt.metrics_series(db,1,"live",T+60)[-1]["rx_rate"])
+            self.assertEqual(vt.metrics_series(db,1,"1h",T+60)[0]["rx_rate"],0)
+
+    def add_targets(self, count=1):
+        with vt.txn() as db:
+            for tid in range(1,count+1):
+                db.execute("INSERT INTO latency_tasks(name,host) VALUES(?,?)", (str(tid),f"t{tid}.invalid"))
+                vt.set_task_servers(db,tid,[1])
+
+    def test_stamped_latency_out_of_order_and_retry(self):
+        self.add_targets(2)
+        ok = [1,5,5,20,1,25]
+        a = dict(stream="c"*32,samples=[[1,T,T+3,100,0]])
+        # 完全相同的流量批次也可能带新探测，支持同分钟内乱序补报。
+        self.report(T+120,100,**a,lat=[ok+[T+59]])
+        vt.init_db()
+        results = [ok+[T+59],ok+[T+1],[2,5,5,20,1,25,T+59],[1,5,0,0,0,0,T+61]]
+        self.report(T+121,100,**a,lat=results)
+        backup = vt.export_backup()
+        vt.restore_backup(backup)
+        a["samples"].append([2,T+3,T+122,50,0])
+        self.report(T+122,150,**a,lat=results + [ok+[T+500],ok+[T-31*86400],ok+["invalid"]])
+        with vt.txn() as db:
+            rows = db.execute("SELECT task_id,ts,sent,lost FROM latency_minute ORDER BY task_id,ts")
+            self.assertEqual(list(map(tuple,rows)),[(1,T,10,0),(1,T+60,5,5),(2,T,5,0)])
+        self.assertEqual(self.summary(T+122)["cycle"]["rx"],150)
+
+    def test_latency_and_traffic_rollback_together(self):
+        self.add_targets()
+        data = dict(stream="a"*32,samples=[[1,T,T+3,10,0]],lat=[[1,5,5,20,1,25,T+2]])
+        with patch.object(vt, "credit_traffic", side_effect=RuntimeError("failed write")):
+            with self.assertRaises(RuntimeError):
+                self.report(T+3,10,**data)
+        with vt.txn() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM latency_minute").fetchone()[0],0)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM report_cursor").fetchone()[0],0)
+        self.report(T+5,10,**data)
+        self.report(T+6,10,**data)
+        with vt.txn() as db:
+            self.assertEqual(db.execute("SELECT SUM(sent) FROM latency_minute").fetchone()[0],5)
+        self.assertEqual(self.summary(T+6)["cycle"]["rx"],10)
+
+    def test_legacy_latency_retry_prefix(self):
+        self.add_targets()
+        ok, lost = [1,5,5,20,1,25], [1,5,0,0,0,0]
+        a,b,c = [1,T,T+3,100,0],[2,T+3,T+63,150,0],[3,T+63,T+123,0,0]
+        self.report(T+3,100,stream="c"*32,samples=[a],lat=[ok])
+        vt.init_db()
+        self.report(T+63,250,stream="c"*32,samples=[a,b],lat=[ok,lost])
+        self.report(T+64,250,stream="c"*32,samples=[a,b],lat=[ok,lost])
+        with vt.txn() as db:
+            self.assertEqual(vt.latency_series(db,1,{},T+64)["tasks"][0]["stats"]["loss"],50)
+        self.report(T+123,0,stream="c"*32,samples=[c],lat=[ok,lost])
+        with vt.txn() as db:
+            totals = db.execute("SELECT SUM(sent),SUM(lost) FROM latency_minute").fetchone()
+            self.assertEqual(tuple(totals),(20,10))
+
+    def test_latency_latest_minute(self):
+        self.add_targets()
+        self.report(T+5,lat=[[1,5,5,20,1,25]])
+        self.report(T+65,lat=[[1,5,0,0,0,0]])
+        self.report(T+125,lat=[[1,0,-1,0,0,0]])
+        with vt.txn() as db:
+            for span in ("1h","24h","30d"):
+                def stats(now):
+                    return vt.latency_series(db,1,{"range":[span]},now)["tasks"][0]["stats"]
+                self.assertEqual(stats(T+5)["last"],20)
+                s = stats(T+65)
+                self.assertEqual((s["last"],s["last_loss"],s["loss"],s["error"]),(None,100,50,False))
+                s = stats(T+125)
+                self.assertEqual((s["last_loss"],s["loss"],s["error"]),(None,50,True))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

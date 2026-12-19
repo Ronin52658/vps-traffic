@@ -372,14 +372,15 @@ const keepLogin = on => { try { on ? localStorage.setItem(LS_KEY, String(Date.no
       const rnd = n => { const x = Math.sin(n * 12.9898) * 43758.5453; return x - Math.floor(x); };
       const tasks = LT.filter(t => t.servers.includes(s.id)).map(t => {
         const base = t.base + s.id * 3, pts = [];
-        for (let b = Math.ceil(start / bucket) * bucket; b <= end; b += bucket) {
+        const sample = b => {
           const k = rnd(b / 60 + t.id * 7 + s.id), spike = k > 0.93 ? base * (1 + k * 2) : 0;
           const loss = k < 0.03 ? 20 : 0;
-          pts.push([b, base + rnd(b + t.id) * base * 0.15 + spike, loss, base * 0.05 + rnd(b * 3) * 2, base * 1.2 + spike, 0]);
-        }
-        const ok = pts.filter(p => p[1] != null);
+          return [b, base + rnd(b + t.id) * base * 0.15 + spike, loss, base * 0.05 + rnd(b * 3) * 2, base * 1.2 + spike, 0];
+        };
+        for (let b = Math.ceil(start / bucket) * bucket; b <= end; b += bucket) pts.push(sample(b));
+        const latest = sample(Math.floor(end / 60) * 60);
         return {id: t.id, name: t.name, kind: t.kind, host: t.host, port: t.port, interval: t.interval, points: pts,
-                stats: {last: ok.length ? ok[ok.length - 1][1] : null, avg: null, loss: pts.reduce((a, p) => a + p[2], 0) / Math.max(1, pts.length),
+                stats: {last: latest[1], last_loss: latest[2], avg: null, loss: pts.reduce((a, p) => a + p[2], 0) / Math.max(1, pts.length),
                         jitter: pts.reduce((a, p) => a + p[3], 0) / Math.max(1, pts.length), error: false}};
       });
       return R(200, {start, end, bucket, tasks});

@@ -1089,14 +1089,15 @@ const keepLogin = on => { try { on ? localStorage.setItem(LS_KEY, String(Date.no
       const rnd = n => { const x = Math.sin(n * 12.9898) * 43758.5453; return x - Math.floor(x); };
       const tasks = LT.filter(t => t.servers.includes(s.id)).map(t => {
         const base = t.base + s.id * 3, pts = [];
-        for (let b = Math.ceil(start / bucket) * bucket; b <= end; b += bucket) {
+        const sample = b => {
           const k = rnd(b / 60 + t.id * 7 + s.id), spike = k > 0.93 ? base * (1 + k * 2) : 0;
           const loss = k < 0.03 ? 20 : 0;
-          pts.push([b, base + rnd(b + t.id) * base * 0.15 + spike, loss, base * 0.05 + rnd(b * 3) * 2, base * 1.2 + spike, 0]);
-        }
-        const ok = pts.filter(p => p[1] != null);
+          return [b, base + rnd(b + t.id) * base * 0.15 + spike, loss, base * 0.05 + rnd(b * 3) * 2, base * 1.2 + spike, 0];
+        };
+        for (let b = Math.ceil(start / bucket) * bucket; b <= end; b += bucket) pts.push(sample(b));
+        const latest = sample(Math.floor(end / 60) * 60);
         return {id: t.id, name: t.name, kind: t.kind, host: t.host, port: t.port, interval: t.interval, points: pts,
-                stats: {last: ok.length ? ok[ok.length - 1][1] : null, avg: null, loss: pts.reduce((a, p) => a + p[2], 0) / Math.max(1, pts.length),
+                stats: {last: latest[1], last_loss: latest[2], avg: null, loss: pts.reduce((a, p) => a + p[2], 0) / Math.max(1, pts.length),
                         jitter: pts.reduce((a, p) => a + p[3], 0) / Math.max(1, pts.length), error: false}};
       });
       return R(200, {start, end, bucket, tasks});
@@ -1172,7 +1173,7 @@ function fb(n) {
   while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
   return (i === 0 ? n.toFixed(0) : n.toFixed(n >= 100 ? 1 : 2)) + " " + u[i];
 }
-const fr = n => fb(n).replace(/ (\w+)$/, " $1/s");
+const fr = n => Number.isFinite(n) ? fb(n).replace(/ (\w+)$/, " $1/s") : "—";
 const pad = n => String(n).padStart(2, "0");
 function fd(ts, withTime) {
   if (!ts) return "—";
@@ -1387,6 +1388,7 @@ function renderGroupBar() {
 
 function splitUnit(text) {
   const [amount, unit] = text.split(" ");
+  if (!unit) return amount;
   return `${amount}<em class="unit">${unit}</em>`;
 }
 // 地区示意坐标（经度、纬度）取自公共领域 IANA zone.tab 的代表城市，补充少数地区。
@@ -1649,7 +1651,8 @@ function renderTiles() {
     const value = fn(s);
     return Number.isFinite(value) ? r+value : r;
   },0);
-  const rx = sum(on,s=>s.rate_rx), tx = sum(on,s=>s.rate_tx);
+  const sumRate = key => on.some(s=>Number.isFinite(s[key])) ? sum(on,s=>s[key]) : null;
+  const rx = sumRate("rate_rx"), tx = sumRate("rate_tx");
   const sys = k => on.some(s=>Number.isFinite(s.sys?.[k])) ? sum(on,s=>s.sys?.[k]) : "—";
   const measured = on.filter(s=>Number.isFinite(s.sys?.cpu));
   const peak = measured.reduce((p,s)=>!p || s.sys.cpu>p.sys.cpu ? s : p,null);
@@ -1672,7 +1675,7 @@ function renderTiles() {
   recentStatus.push({t,period,rate,month:down+up});
   if (recentStatus.length>48) recentStatus.shift();
   const cpuSeries = trendData?.cpu?.length ? trendData.cpu : peak ? [[t,cpu,peak.sys.cpu]] : [];
-  const speedSeries = trendData?.points?.length ? trendData.points : on.length ? [[t,rx,tx]] : [];
+  const speedSeries = trendData?.points?.length ? trendData.points : rx != null && tx != null ? [[t,rx,tx]] : [];
   const tile = (label,corner,stat,foot,chart) =>
     `<div class="dash-title">${label}${corner}</div><div><div class="dash-stat">${stat}</div><div class="dash-foot">${foot}</div></div>${chart}`;
   const chip = (v,cls="")=>`<span class="dash-hint ${cls}">${v}</span>`;
@@ -1989,9 +1992,9 @@ function detailHead(s) {
     ${statWells([["本周期下行", fb(c.rx), "rx"], ["本周期上行", fb(c.tx), "tx"], ["今日下行", fb(s.today.rx)], ["今日上行", fb(s.today.tx)]])}`;
 }
 async function updateDetailHead() {
-  const id = CUR;
+  const id = CUR, seq = detailSeq;
   const s = await api(`/api/servers/${id}`);
-  if (id !== CUR || !$("#dHead")) return;
+  if (id !== CUR || seq !== detailSeq || !$("#dHead")) return;
   $("#dHead").innerHTML = detailHead(s);
   const led = $("#panel .panel-top .led"); if (led) led.className = "led" + (s.online ? " on" : "");
   if (TAB === "monitor" && $("#mInfo")) {
@@ -2085,6 +2088,7 @@ async function tabMonitor(s) {
     <div class="charts" id="charts"><div class="card empty">载入中…</div></div>`;
   $("#mRange").querySelectorAll("button").forEach(b => b.onclick = () => {
     MRANGE = b.dataset.r;
+    $("#charts").innerHTML = '<div class="card empty">载入中…</div>';
     $("#mRange").querySelectorAll("button").forEach(x => x.classList.toggle("on", x === b));
     loadCharts();
   });
@@ -2092,10 +2096,18 @@ async function tabMonitor(s) {
 }
 
 const fint = v => String(Math.round(v));
+let metricsRequest = 0;
 async function loadCharts() {
-  const id = CUR, rng = MRANGE;
-  const pts = await api(`/api/servers/${id}/metrics?range=${rng}`);
-  if (id !== CUR || rng !== MRANGE || !$("#charts")) return;
+  const id = CUR, rng = MRANGE, seq = detailSeq, request = ++metricsRequest;
+  const current = () => request === metricsRequest && seq === detailSeq && id === CUR
+    && TAB === "monitor" && rng === MRANGE && $("#charts");
+  let pts;
+  try { pts = await api(`/api/servers/${id}/metrics?range=${rng}`); }
+  catch (e) {
+    if (current()) $("#charts").innerHTML = `<div class="card empty">${esc(e.message)}</div>`;
+    return;
+  }
+  if (!current()) return;
   lastCharts = Date.now();
   if (pts.length < 2) {
     $("#charts").innerHTML = `<div class="card empty">${rng === "live"
@@ -2576,7 +2588,15 @@ const latTarget = t => t.kind === "tcp" ? `TCP ${t.host.includes(":") ? `[${t.ho
 // 自定义区间的时间按面板时区填写和解读，与图表横轴一致（浏览器所在时区可能不同）
 const tzOff = ts => (Date.parse(new Date(ts * 1000).toLocaleString("sv-SE", {timeZone: META.tz || undefined}).replace(" ", "T") + "Z") - ts * 1000) / 1000;
 const toLocalInput = ts => new Date((ts + tzOff(ts)) * 1000).toISOString().slice(0, 16);
-const fromLocalInput = v => { const t = Date.parse(v + ":00Z") / 1000; return t - tzOff(t); };
+function fromLocalInput(v) {
+  if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d$/.test(v)) return NaN;
+  const t = Date.parse(v + ":00Z") / 1000;
+  if (!Number.isFinite(t)) return NaN;
+  // 夏令时切换前后可能有两种偏移。只接受能还原输入的时刻，重复时选较早的一次。
+  const offsets = new Set([tzOff(t - 86400), tzOff(t), tzOff(t + 86400)]);
+  const valid = [...offsets].map(off => t - off).filter(ts => toLocalInput(ts) === v);
+  return valid.length ? Math.min(...valid) : NaN;
+}
 
 async function tabLatency() {
   const now = Math.floor(Date.now() / 1000);
@@ -2588,6 +2608,7 @@ async function tabLatency() {
     <form id="latCustom" class="range-row" style="margin-top:14px;${LAT.range === "custom" ? "" : "display:none"}">
       <label>开始（${esc(META.tz || "")}）<input type="datetime-local" name="s" value="${toLocalInput(LAT.start)}"></label><span class="to">至</span>
       <label>结束<input type="datetime-local" name="e" value="${toLocalInput(LAT.end)}"></label>
+      <span class="hint" style="grid-column:1/-1">按面板时区查询。夏令时结束时若时间重复，取第一次。</span>
       <button class="btn primary" type="submit" style="grid-column:1/-1">查询</button>
     </form>
     <div id="latBody"><div class="card empty" style="margin-top:18px">载入中…</div></div>`;
@@ -2595,23 +2616,37 @@ async function tabLatency() {
     LAT.range = b.dataset.r;
     $("#latRange").querySelectorAll("button").forEach(x => x.classList.toggle("on", x === b));
     $("#latCustom").style.display = LAT.range === "custom" ? "" : "none";
-    loadLatency();
+    loadLatency(true);
   });
   $("#latCustom").onsubmit = e => {
     e.preventDefault();
     const s = fromLocalInput(e.target.s.value), en = fromLocalInput(e.target.e.value);
+    if (!Number.isFinite(s) || !Number.isFinite(en)) return toast("请检查起止时间，该时刻可能在面板时区不存在");
     if (!(s < en)) return toast("结束时间要晚于开始时间");
-    LAT.start = Math.floor(s); LAT.end = Math.floor(en); loadLatency();
+    LAT.start = Math.floor(s); LAT.end = Math.floor(en); loadLatency(true);
   };
   await loadLatency();
 }
 
-async function loadLatency() {
-  const id = CUR;
-  const q = LAT.range === "custom" ? `range=custom&start=${LAT.start}&end=${LAT.end}` : `range=${LAT.range}`;
+let latencyRequest = 0;
+async function loadLatency(clear = false) {
+  const id = CUR, seq = detailSeq, request = ++latencyRequest;
+  const {range, start, end} = LAT;
+  const current = () => request === latencyRequest && seq === detailSeq && id === CUR
+    && TAB === "latency" && range === LAT.range && $("#latBody")
+    && (range !== "custom" || (start === LAT.start && end === LAT.end));
+  if (clear) $("#latBody").innerHTML = '<div class="card empty">载入中…</div>';
+  const q = range === "custom" ? `range=custom&start=${start}&end=${end}` : `range=${range}`;
   let d;
-  try { d = await api(`/api/servers/${id}/latency?${q}`); } catch (e) { if ($("#latBody")) $("#latBody").innerHTML = `<div class="card empty" style="margin-top:18px">${esc(e.message)}</div>`; return; }
-  if (id !== CUR || TAB !== "latency" || !$("#latBody")) return;
+  try { d = await api(`/api/servers/${id}/latency?${q}`); }
+  catch (e) {
+    if (current()) {
+      LAT.data = null;
+      $("#latBody").innerHTML = `<div class="card empty" style="margin-top:18px">${esc(e.message)}</div>`;
+    }
+    return;
+  }
+  if (!current()) return;
   LAT.loaded = Date.now(); LAT.data = d;
   renderLatency();
 }
@@ -2644,7 +2679,7 @@ function renderLatency() {
     <div class="lat-tools">
       <button class="btn" id="latAll">全选</button><button class="btn" id="latNone">全不选</button>
       <button class="btn${LAT.smooth ? " on" : ""}" id="latSmooth" title="用相邻 5 个点的中位数代替原值，去掉偶发的尖刺">平滑峰值</button>
-      <span class="hint">卡片上依次是：当前延迟 · 丢包率 · 抖动（ms），丢包和抖动按所选时间范围统计</span>
+      <span class="hint">当前延迟取区间内最近有记录的一分钟，丢包率和抖动（ms）按整个区间统计。</span>
     </div>
     ${anyData ? `<div class="card"><div class="chart-title"><b>延迟（ms）</b></div><div id="latChart"></div><div class="lat-tip num" id="latTip"></div></div>
       <div class="card"><div class="chart-title"><b>丢包率（%）</b></div><div id="lossChart"></div></div>`
@@ -2662,11 +2697,17 @@ function drawLatency() {
   const d = LAT.data;
   const vis = d.tasks.map((t, i) => [t, i]).filter(([t]) => !LAT.hidden.has(t.id));
   // 所有任务按时间桶对齐成一张表，缺的点留空（曲线断开）
-  const tsSet = new Set(); vis.forEach(([t]) => t.points.forEach(p => tsSet.add(p[0])));
+  const tsSet = new Set();
+  let lossMax = null;
+  vis.forEach(([t]) => t.points.forEach(p => {
+    tsSet.add(p[0]);
+    if (Number.isFinite(p[2])) lossMax = Math.max(lossMax ?? 0, p[2]);
+  }));
   const ts = [...tsSet].sort((a, b) => a - b);
   if (ts.length < 2 || !vis.length) {
     $("#latChart").innerHTML = `<p class="hint" style="padding:30px 0;text-align:center">${vis.length ? "数据点还不够画曲线" : "没有选中的目标"}</p>`;
-    $("#lossChart").innerHTML = ""; return;
+    $("#lossChart").textContent = vis.length && lossMax == null ? "暂无有效发包记录，无法统计丢包率" : "";
+    return;
   }
   const rows = ts.map(t => ({ts: t}));
   vis.forEach(([t]) => {
@@ -2683,10 +2724,9 @@ function drawLatency() {
   };
   $("#latChart").innerHTML = lineChart(rows, vis.map(([t, i]) => ["l" + t.id, t.name, latColor(i)]), v => v.toFixed(0), {onTip}, rng)
     + `<div class="lgd">${vis.map(([t, i]) => `<span><i style="background:${latColor(i)}"></i>${esc(t.name)}</span>`).join("")}</div>`;
-  const lossMax = Math.max(0, ...rows.flatMap(r => vis.map(([t]) => r["p" + t.id] || 0)));
   $("#lossChart").innerHTML = lossMax > 0
     ? lineChart(rows, vis.map(([t, i]) => ["p" + t.id, t.name, latColor(i)]), v => v.toFixed(0) + "%", {max: lossMax > 50 ? 100 : niceMax(lossMax * 1.1)}, rng)
-    : `<p class="hint" style="padding:16px 0;text-align:center">所选时间范围内没有丢包</p>`;
+    : `<p class="hint" style="padding:16px 0;text-align:center">${lossMax == null ? "暂无有效发包记录，无法统计丢包率" : "所选时间范围内没有丢包"}</p>`;
 }
 
 /* ---------- 分组管理（首页“设置”里进入） ---------- */
@@ -3158,7 +3198,8 @@ function openSettings() {
   $("#grpMgrBtn").onclick = openGroups;
   const ntHint = () => {
     const eff = META.offline_effective || 180, set = META.offline_after || 180;
-    $("#ntHint").textContent = eff > set ? `上报间隔较长，实际按 ${Math.round(eff / 60 * 10) / 10} 分钟判定离线（至少是两种间隔中较长者的两倍再加 30 秒）。` : "";
+    $("#ntHint").textContent = (eff > set ? `按当前上报间隔，至少等待 ${Math.round(eff / 60 * 10) / 10} 分钟才判定离线。` : "")
+      + "调短间隔后，仍在等待的节点下次上报才会使用新间隔。";
   };
   ntHint();
   $("#ntForm").onsubmit = async e => {

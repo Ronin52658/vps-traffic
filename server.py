@@ -297,6 +297,8 @@ CREATE TABLE IF NOT EXISTS latency_minute(
 
 # 旧版数据库或旧备份缺的字段，启动和还原时自动补上
 SERVER_COLUMNS = {
+    "last_interval": "INTEGER NOT NULL DEFAULT 0",
+    "rate_valid": "INTEGER NOT NULL DEFAULT 0",
     "peak_rx": "REAL",
     "peak_tx": "REAL",
     "notify_offline": "INTEGER NOT NULL DEFAULT 1",
@@ -323,6 +325,17 @@ def migrate(conn):
             conn.execute(f"ALTER TABLE servers ADD COLUMN {col} {decl}")
     if "elapsed" not in {r[1] for r in conn.execute("PRAGMA table_info(metrics_minute)")}:
         conn.execute("ALTER TABLE metrics_minute ADD COLUMN elapsed REAL NOT NULL DEFAULT 60")
+    if "seen_seconds" not in {r[1] for r in conn.execute("PRAGMA table_info(latency_minute)")}:
+        conn.execute("ALTER TABLE latency_minute ADD COLUMN seen_seconds INTEGER NOT NULL DEFAULT 0")
+    if "legacy_lat" not in {r[1] for r in conn.execute("PRAGMA table_info(report_cursor)")}:
+        conn.execute("ALTER TABLE report_cursor ADD COLUMN legacy_lat TEXT NOT NULL DEFAULT ''")
+    if "last_interval" not in have:
+        # 升级前没有记录单机指令，沿用升级时的最长间隔直到下次上报。
+        prior = max(_clamp(get_setting(conn, "interval"), DEFAULT_INTERVAL),
+                    _clamp(get_setting(conn, "idle_interval"), DEFAULT_IDLE))
+        conn.execute("UPDATE servers SET last_interval=? WHERE last_seen>0", (prior,))
+    if "rate_valid" not in have:
+        conn.execute("UPDATE servers SET rate_valid=1 WHERE rate_rx>0 OR rate_tx>0")
     if not {"peak_rx", "peak_tx"} <= have:
         # 只在升级旧库时读取已有的分钟记录，后续的峰值不受明细清理和周期重置影响。
         for direction in ("rx", "tx"):
@@ -407,9 +420,9 @@ def load_interval():
         OFFLINE_NOTIFY = get_setting(conn, "offline_notify") != "0"
 
 
-def offline_after():
-    """实际使用的离线判定时间：至少是最长上报间隔的两倍再加 30 秒，避免没人看面板时被误判离线"""
-    return max(OFFLINE_AFTER, max(REPORT_INTERVAL, IDLE_INTERVAL) * 2 + 30)
+def offline_after(last_interval=0):
+    """调短间隔后，已下发的休眠指令在下一次上报前仍有效。"""
+    return max(OFFLINE_AFTER, max(REPORT_INTERVAL, IDLE_INTERVAL, last_interval) * 2 + 30)
 
 
 def set_notify(enabled=None, after=None):
@@ -759,8 +772,10 @@ def check_alive(now):
         return
     gone = []
     with txn() as conn:
-        for r in conn.execute("SELECT id, name, last_seen, notify_offline FROM servers "
+        for r in conn.execute("SELECT id, name, last_seen, notify_offline, last_interval FROM servers "
                               "WHERE alive_state='online' AND last_seen<?", (now - limit,)).fetchall():
+            if now - r["last_seen"] <= offline_after(r["last_interval"]):
+                continue
             conn.execute("UPDATE servers SET alive_state='offline' WHERE id=?", (r["id"],))
             if r["notify_offline"]:
                 gone.append(r)
@@ -958,16 +973,16 @@ def note_ip(conn, srv, ip, now):
 
 
 def report_samples(conn, sid, body, now, rx, tx):
-    """返回待入账样本、方向峰值，以及计算平均速率用的收发字节和原始时长。"""
+    """返回待入账样本、方向峰值、测速数据和处理本批之前的上报游标。"""
     if "samples" not in body:
-        return [(now, now, rx, tx)], (None, None), (rx, tx, 0)
+        return [(now, now, rx, tx)], (None, None), (rx, tx, 0), None
     stream, rows = body.get("stream"), body["samples"]
     if not isinstance(stream, str) or not re.fullmatch(r"[a-f0-9]{32}", stream):
         raise ValueError("invalid stream")
     if not isinstance(rows, list) or not 1 <= len(rows) <= 128:
         raise ValueError("invalid samples")
-    cursor = conn.execute("SELECT seq FROM report_cursor WHERE server_id=? AND stream=?", (sid, stream)).fetchone()
-    last = cursor[0] if cursor else 0
+    cursor = conn.execute("SELECT seq,legacy_lat FROM report_cursor WHERE server_id=? AND stream=?", (sid, stream)).fetchone()
+    last = cursor["seq"] if cursor else 0
     result = []
     peak_rx = peak_tx = None
     measured_rx = measured_tx = elapsed = 0
@@ -997,7 +1012,7 @@ def report_samples(conn, sid, body, now, rx, tx):
         # 只有按小时、周期分摊时才限制截止时间。
         end = min(end, now)
         # 长期停机时没有中间采样，无法可靠拆分，按采样结束时刻入账。
-        if not 0 <= end - start <= 3600:
+        if not 0 < duration <= 3600 or start > end:
             start = end
         result.append((start, end, down, up))
     if (total_rx, total_tx) != (rx, tx):
@@ -1005,7 +1020,7 @@ def report_samples(conn, sid, body, now, rx, tx):
     if result:
         conn.execute("""INSERT INTO report_cursor(server_id,stream,seq) VALUES(?,?,?)
                         ON CONFLICT(server_id,stream) DO UPDATE SET seq=excluded.seq""", (sid, stream, previous))
-    return result, (peak_rx, peak_tx), (measured_rx, measured_tx, elapsed)
+    return result, (peak_rx, peak_tx), (measured_rx, measured_tx, elapsed), cursor
 
 
 def credit_traffic(conn, srv, current, sample):
@@ -1058,35 +1073,42 @@ def handle_report(token, body, ip=""):
             note_ip(conn, srv, ip, now)
             return 200, {"ok": True}
         try:
-            samples, (peak_rx, peak_tx), measured = report_samples(conn, srv["id"], body, now, rx, tx)
+            samples, (peak_rx, peak_tx), measured, cursor = report_samples(conn, srv["id"], body, now, rx, tx)
         except ValueError as e:
             return 400, {"error": str(e)}
-        if not samples:
-            return 200, {"ok": True, "interval": current_interval(), "probes": probes_for(conn, srv["id"])}
-        cyc = ensure_cycle(conn, srv, now)
-        while cyc["end_ts"] is not None and cyc["end_ts"] <= now:
+        interval = current_interval()
+        record_latency(conn, srv["id"], body, now, cursor)
+        if samples:
             cyc = ensure_cycle(conn, srv, now)
-        for sample in samples:
-            credit_traffic(conn, srv, cyc, sample)
-        rx, tx, elapsed = measured
+            while cyc["end_ts"] is not None and cyc["end_ts"] <= now:
+                cyc = ensure_cycle(conn, srv, now)
+            for sample in samples:
+                credit_traffic(conn, srv, cyc, sample)
         if srv["alive_state"] != "online":
             conn.execute("UPDATE servers SET alive_state='online' WHERE id=?", (srv["id"],))
             if srv["alive_state"] == "offline" and srv["notify_offline"] and OFFLINE_NOTIFY:
-                with _RECOVER_LOCK:                 # 攒一下，几秒内一起恢复的合并成一条
+                with _RECOVER_LOCK:
                     _RECOVERED.append((srv["name"], now - srv["last_seen"]))
+        if not samples:
+            # 满批重试也会收到新间隔，且可能携带新探测结果。流量、速率和系统指标不重复写入。
+            conn.execute("UPDATE servers SET last_seen=?, last_interval=? WHERE id=?", (now, interval, srv["id"]))
+            return 200, {"ok": True, "interval": interval, "probes": probes_for(conn, srv["id"])}
+        rx, tx, elapsed = measured
         t = time.time()
         gap = t - LAST_REPORT.get(srv["id"], srv["last_seen"])
         LAST_REPORT[srv["id"]] = t
         if "samples" not in body:
             elapsed = gap if 0.5 <= gap <= 3600 else 0
+            if not elapsed:
+                rx = tx = 0  # 旧 Agent 首报的流量已入账，不能混入下一次的速率。
         rr, rt = (rx / elapsed, tx / elapsed) if elapsed else (0, 0)
         if "samples" not in body and elapsed:
             peak_rx, peak_tx = rr, rt
         ver = str(body.get("agent", ""))
         ver = ver if re.fullmatch(r"[0-9a-f]{12}", ver) else ""     # 旧版 Agent 不带版本号
         conn.execute("""UPDATE servers SET last_seen=?, rate_rx=?, rate_tx=?, iface=?, hostname=?, public_ip=?, agent_ver=?,
-                          peak_rx=?, peak_tx=? WHERE id=?""",
-                     (now, rr, rt, iface, host, ip[:64], ver,
+                          last_interval=?, rate_valid=?, peak_rx=?, peak_tx=? WHERE id=?""",
+                     (now, rr, rt, iface, host, ip[:64], ver, interval, int(elapsed > 0),
                       srv["peak_rx"] if peak_rx is None else max(peak_rx, srv["peak_rx"] or 0),
                       srv["peak_tx"] if peak_tx is None else max(peak_tx, srv["peak_tx"] or 0), srv["id"]))
         if ip:
@@ -1113,17 +1135,17 @@ def handle_report(token, body, ip=""):
                                       "mem_used": sysd["mem_used"], "mem_total": sysd["mem_total"],
                                       "swap_used": sysd["swap_used"], "swap_total": sysd["swap_total"],
                                       "disk_used": sysd["disk_used"], "disk_total": sysd["disk_total"],
-                                      "rx_rate": rr, "tx_rate": rt, "tcp": sysd["tcp"], "udp": sysd["udp"],
+                                      "rx_rate": rr if elapsed else None, "tx_rate": rt if elapsed else None,
+                                      "tcp": sysd["tcp"], "udp": sysd["udp"],
                                       "procs": sysd["procs"]})
         info = parse_info(body.get("info"))
         if info:
             conn.execute("UPDATE servers SET sysinfo=? WHERE id=?", (json.dumps(info, ensure_ascii=False), srv["id"]))
         cyc = conn.execute("SELECT * FROM cycles WHERE id=?", (cyc["id"],)).fetchone()
         check_alert(conn, srv, cyc)
-        record_latency(conn, srv["id"], body.get("lat"), now)
         probes = probes_for(conn, srv["id"])
     # Agent 按 interval 调整上报间隔，按 probes 更新延迟探测任务
-    return 200, {"ok": True, "interval": current_interval(), "probes": probes}
+    return 200, {"ok": True, "interval": interval, "probes": probes}
 
 
 # ---------------------------------------------------------------- 延迟监测
@@ -1234,18 +1256,58 @@ def probes_for(conn, sid):
     return ";".join(f"{r[0]},{r[1]},{r[2]},{r[3]},{r[4]}" for r in rows if valid_probe_host(r[2]))
 
 
-def record_latency(conn, sid, items, now):
-    """Agent 送来的结果：[[任务id, 发出, 收到, 平均ms, 抖动ms, 最大ms], …]；收到为 -1 表示探测出错"""
-    if not isinstance(items, list):
+def legacy_latency(conn, sid, body, cursor, items):
+    """六字段 Agent 没有探测时间。仅在流量序号重叠且队列前缀完全相同时跳过旧前缀。"""
+    rows = body.get("samples")
+    if not rows:
+        return items
+    saved = cursor["legacy_lat"] if cursor else ""
+    if not items and not saved:
+        return []
+
+    def signature(batch):
+        if not batch:
+            return ""
+        raw = json.dumps(batch, separators=(",", ":")).encode()
+        return f"{len(batch)}:" + hashlib.sha256(raw).hexdigest()
+
+    skip = 0
+    if cursor and rows[0][0] <= cursor["seq"]:
+        if rows[-1][0] < cursor["seq"]:
+            return []
+        if saved:
+            count = int(saved.split(":")[0])
+            if signature(items[:count]) == saved:
+                skip = count
+            elif rows[-1][0] == cursor["seq"]:
+                return []
+    new = signature(items)
+    if new != saved:
+        conn.execute("UPDATE report_cursor SET legacy_lat=? WHERE server_id=? AND stream=?",
+                     (new, sid, body["stream"]))
+    return items[skip:]
+
+
+def record_latency(conn, sid, body, now, cursor):
+    """[任务id, 发出, 收到, 平均ms, 抖动ms, 最大ms, 可选的完成秒]，收到为 -1 表示探测出错。"""
+    items = body.get("lat")
+    items = items[:MAX_LAT_ITEMS] if isinstance(items, list) else []
+    legacy = [it for it in items if isinstance(it, list) and len(it) == 6]
+    stamped = [it for it in items if isinstance(it, list) and len(it) == 7]
+    pending = legacy_latency(conn, sid, body, cursor, legacy) + stamped
+    if not pending:
         return
     allowed = {r[0] for r in conn.execute("SELECT task_id FROM latency_targets WHERE server_id=?", (sid,))}
-    m = now - now % 60
-    for it in items[:MAX_LAT_ITEMS]:
-        if not isinstance(it, list) or len(it) < 6:
-            continue
+    for it in pending:
         tid = it[0]
         if type(tid) is not int or tid not in allowed:
             continue
+        ts = it[6] if len(it) == 7 else now
+        if type(ts) is not int or not now - LATENCY_KEEP_DAYS * 86400 <= ts <= now + 300:
+            continue
+        # Agent 每个任务每秒最多一个文件。分钟内 60 个位标记已入账的秒，随分钟记录一起清理。
+        m = ts - ts % 60
+        bit = 1 << (ts % 60) if len(it) == 7 else 0
         sent, recv = _num(it[1], 0, 1000), _num(it[2], -1, 1000)
         avg, jit, mx = _num(it[3], 0, 60000), _num(it[4], 0, 60000), _num(it[5], 0, 60000)
         if sent is None or recv is None:
@@ -1254,13 +1316,15 @@ def record_latency(conn, sid, items, now):
         err = 1 if recv < 0 else 0
         recv = max(0, min(recv, sent))
         ok = recv > 0 and avg is not None
-        conn.execute("""INSERT INTO latency_minute(server_id, task_id, ts, sent, lost, rtt_sum, rtt_n, jitter_sum, rtt_max, err)
-                        VALUES(?,?,?,?,?,?,?,?,?,?)
+        conn.execute("""INSERT INTO latency_minute(server_id, task_id, ts, sent, lost, rtt_sum, rtt_n, jitter_sum, rtt_max, err, seen_seconds)
+                        VALUES(?,?,?,?,?,?,?,?,?,?,?)
                         ON CONFLICT(server_id, task_id, ts) DO UPDATE SET sent=sent+excluded.sent, lost=lost+excluded.lost,
                           rtt_sum=rtt_sum+excluded.rtt_sum, rtt_n=rtt_n+excluded.rtt_n, jitter_sum=jitter_sum+excluded.jitter_sum,
-                          rtt_max=MAX(COALESCE(rtt_max, 0), COALESCE(excluded.rtt_max, 0)), err=err+excluded.err""",
+                          rtt_max=MAX(COALESCE(rtt_max, 0), COALESCE(excluded.rtt_max, 0)), err=err+excluded.err,
+                          seen_seconds=seen_seconds | excluded.seen_seconds
+                        WHERE (seen_seconds & excluded.seen_seconds)=0""",
                      (sid, tid, m, 0 if err else sent, 0 if err else sent - recv, avg if ok else 0, 1 if ok else 0,
-                      (jit or 0) if ok else 0, (mx or avg) if ok else None, err))
+                      (jit or 0) if ok else 0, (mx or avg) if ok else None, err, bit))
 
 
 LAT_RANGES = {"1h": 3600, "6h": 6 * 3600, "12h": 12 * 3600, "24h": 86400, "7d": 7 * 86400, "30d": 30 * 86400}
@@ -1289,24 +1353,27 @@ def latency_series(conn, sid, qs, now):
                             FROM latency_minute WHERE server_id=? AND ts>=? AND ts<=? GROUP BY task_id, b ORDER BY b""",
                         (sid, start, end)).fetchall()
     series = collections.defaultdict(list)
-    tot = collections.defaultdict(lambda: [0, 0, 0.0, 0, 0.0, 0])
+    tot = collections.defaultdict(lambda: [0, 0, 0.0, 0, 0.0])
     for r in rows:
         avg = r["rs"] / r["rn"] if r["rn"] else None
         loss = r["l"] / r["s"] * 100 if r["s"] else None
         jit = r["js"] / r["rn"] if r["rn"] else None
         series[r["task_id"]].append([r["b"], avg, loss, jit, r["mx"] if r["rn"] else None, 1 if r["e"] and not r["s"] else 0])
         t = tot[r["task_id"]]
-        t[0] += r["s"]; t[1] += r["l"]; t[2] += r["rs"]; t[3] += r["rn"]; t[4] += r["js"]; t[5] += r["e"]
+        t[0] += r["s"]; t[1] += r["l"]; t[2] += r["rs"]; t[3] += r["rn"]; t[4] += r["js"]
     for t in tasks:
         pts, s = series.get(t["id"], []), tot.get(t["id"])
-        # “当前”取最后一个时间桶：最近一次全部丢包时显示超时，而不是沿用更早的延迟
+        # “当前”始终读区间内最后一分钟，避免长区间的时间桶掩盖最近的超时或探测失败。
+        last = conn.execute("""SELECT sent,lost,rtt_sum,rtt_n,err FROM latency_minute
+                               WHERE server_id=? AND task_id=? AND ts BETWEEN ? AND ?
+                               ORDER BY ts DESC LIMIT 1""", (sid, t["id"], start, end)).fetchone()
         t["points"] = pts
-        t["stats"] = {"last": pts[-1][1] if pts else None,
-                      "last_loss": pts[-1][2] if pts else None,
+        t["stats"] = {"last": last["rtt_sum"] / last["rtt_n"] if last and last["rtt_n"] else None,
+                      "last_loss": last["lost"] / last["sent"] * 100 if last and last["sent"] else None,
                       "avg": s[2] / s[3] if s and s[3] else None,
                       "loss": s[1] / s[0] * 100 if s and s[0] else None,
                       "jitter": s[4] / s[3] if s and s[3] else None,
-                      "error": bool(s and s[5] and not s[0])}
+                      "error": bool(last and last["err"] and not last["sent"])}
     return {"start": start, "end": end, "bucket": bucket, "tasks": tasks}
 
 
@@ -1330,14 +1397,15 @@ def server_summary(conn, srv, now):
                                 COALESCE(SUM(rx),0) mrx, COALESCE(SUM(tx),0) mtx
                          FROM traffic_hourly WHERE server_id=? AND ts BETWEEN ? AND ?""",
                       (t0, t0, srv["id"], m0, now)).fetchone()
-    online = now - srv["last_seen"] <= offline_after()
+    online = now - srv["last_seen"] <= offline_after(srv["last_interval"])
+    measured = online and srv["rate_valid"]
     return {
         "id": srv["id"], "name": srv["name"], "note": srv["note"], "notify_offline": bool(srv["notify_offline"]),
         "quota_gb": srv["quota_gb"], "billing": srv["billing"],
         "reset_type": srv["reset_type"], "reset_day": srv["reset_day"],
         "interval_days": srv["interval_days"], "anchor": srv["anchor"] or anchor_date(srv).isoformat(),
         "online": online, "last_seen": srv["last_seen"],
-        "rate_rx": srv["rate_rx"] if online else 0, "rate_tx": srv["rate_tx"] if online else 0,
+        "rate_rx": srv["rate_rx"] if measured else None, "rate_tx": srv["rate_tx"] if measured else None,
         "peak_rx": srv["peak_rx"], "peak_tx": srv["peak_tx"],
         "iface": srv["iface"], "hostname": srv["hostname"],
         "ip": srv["public_ip"], "country": srv["country"] or srv["geo_country"],
@@ -1373,7 +1441,8 @@ def metrics_series(conn, sid, rng, now):
                AVG(mem_used) AS mem_used, MAX(mem_total) AS mem_total, AVG(swap_used) AS swap_used,
                MAX(swap_total) AS swap_total, AVG(disk_used) AS disk_used, MAX(disk_total) AS disk_total,
                AVG(tcp) AS tcp, AVG(udp) AS udp, AVG(procs) AS procs,
-               SUM(rx) * 1.0 / MAX(SUM(elapsed), 1.0) AS rx_rate, SUM(tx) * 1.0 / MAX(SUM(elapsed), 1.0) AS tx_rate
+               TOTAL(CASE WHEN elapsed>0 THEN rx END) / NULLIF(SUM(elapsed), 0) AS rx_rate,
+               TOTAL(CASE WHEN elapsed>0 THEN tx END) / NULLIF(SUM(elapsed), 0) AS tx_rate
         FROM metrics_minute WHERE server_id=? AND ts>=? GROUP BY b ORDER BY b""", (sid, now - span)).fetchall()
     return [{"ts": r["b"], **{k: r[k] for k in r.keys() if k != "b"}} for r in rows]
 
@@ -1389,15 +1458,16 @@ def network_trend(conn, gid, hours, now):
     ids = "SELECT server_id FROM group_members WHERE group_id=?" if gid else "SELECT id FROM servers"
     rows = conn.execute(f"""
         SELECT b, SUM(down), SUM(up), AVG(cpu), MAX(cpu) FROM (
-            SELECT ts / ? * ? AS b, TOTAL(rx) / MAX(SUM(elapsed), 1.0) AS down,
-                   TOTAL(tx) / MAX(SUM(elapsed), 1.0) AS up,
+            SELECT ts / ? * ? AS b, TOTAL(CASE WHEN elapsed>0 THEN rx END) / NULLIF(SUM(elapsed), 0) AS down,
+                   TOTAL(CASE WHEN elapsed>0 THEN tx END) / NULLIF(SUM(elapsed), 0) AS up,
                    TOTAL(cpu_sum) / NULLIF(SUM(n), 0) AS cpu
             FROM metrics_minute WHERE server_id IN ({ids}) AND ts BETWEEN ? AND ?
             GROUP BY server_id, b
         ) GROUP BY b ORDER BY b""", (step, step, *((gid,) if gid else ()), start, now))
     points, cpu = [], []
     for t, rx, tx, mean, peak in rows:
-        points.append([t, round(rx), round(tx)])
+        if rx is not None and tx is not None:
+            points.append([t, round(rx), round(tx)])
         if mean is not None:
             cpu.append([t, round(mean, 1), round(peak, 1)])
     return {"start": start, "step": step, "points": points, "cpu": cpu}
@@ -1719,7 +1789,8 @@ def normalize_restored(conn):
         conn.execute("""UPDATE servers SET name=?, note=?, token=?, quota_gb=?, billing=?, reset_type=?, reset_day=?,
                           interval_days=?, anchor=?, sort=?, created_at=?, last_seen=?, rate_rx=?, rate_tx=?, iface=?,
                           hostname=?, metrics=?, sysinfo=?, public_ip=?, country=?, geo_ip=?, geo_country=?,
-                          ip4=?, ip6=?, ip4_at=?, ip6_at=?, agent_ver=?, peak_rx=?, peak_tx=? WHERE id=?""",
+                          ip4=?, ip6=?, ip4_at=?, ip6_at=?, agent_ver=?, peak_rx=?, peak_tx=?,
+                          last_interval=?, rate_valid=? WHERE id=?""",
                      (name, txt(r["note"], 200), token, q,
                       r["billing"] if r["billing"] in VALID_BILLING else "sum",
                       r["reset_type"] if r["reset_type"] in VALID_RESET else "monthly",
@@ -1732,6 +1803,7 @@ def normalize_restored(conn):
                       _ip_or_empty(r["ip4"]), _ip_or_empty(r["ip6"]), _int_in(r["ip4_at"], 0, 2 ** 40, 0), _int_in(r["ip6_at"], 0, 2 ** 40, 0),
                       r["agent_ver"] if isinstance(r["agent_ver"], str) and re.fullmatch(r"[0-9a-f]{12}", r["agent_ver"]) else "",
                       _num(r["peak_rx"], hi=2 * MAX_DELTA), _num(r["peak_tx"], hi=2 * MAX_DELTA),
+                      _int_in(r["last_interval"], 0, 300, 0), _int_in(r["rate_valid"], 0, 1, 0),
                       r["id"]))
     # 离线通知：开关只能是 0/1；在线状态一律清空，等 Agent 重新上报，避免还原后误报离线/上线
     conn.execute("UPDATE servers SET notify_offline=CASE WHEN notify_offline=0 THEN 0 ELSE 1 END, alive_state=''")
@@ -1756,6 +1828,10 @@ def normalize_restored(conn):
             conn.execute("DELETE FROM settings WHERE k=?", (k,))
     conn.execute("""DELETE FROM report_cursor WHERE typeof(seq)!='integer' OR seq<0
                      OR typeof(stream)!='text' OR length(stream)!=32 OR server_id NOT IN (SELECT id FROM servers)""")
+    for r in conn.execute("SELECT server_id,stream,legacy_lat FROM report_cursor WHERE legacy_lat!=''").fetchall():
+        if not isinstance(r["legacy_lat"], str) or not re.fullmatch(r"[1-9][0-9]{0,2}:[0-9a-f]{64}", r["legacy_lat"]):
+            conn.execute("UPDATE report_cursor SET legacy_lat='' WHERE server_id=? AND stream=?", (r["server_id"], r["stream"]))
+    conn.execute("UPDATE latency_minute SET seen_seconds=0 WHERE typeof(seen_seconds)!='integer' OR seen_seconds<0 OR seen_seconds>=(1<<60)")
     conn.execute("UPDATE metrics_minute SET elapsed=60 WHERE typeof(elapsed) NOT IN ('integer','real') OR elapsed<0")
     # 周期：数值列必须是整数，计费方式/原因/告警等级必须是已知值
     conn.execute("""DELETE FROM cycles WHERE typeof(server_id)!='integer' OR server_id NOT IN (SELECT id FROM servers)
