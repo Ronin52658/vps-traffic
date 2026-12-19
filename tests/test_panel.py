@@ -250,6 +250,82 @@ class PanelTests(unittest.TestCase):
         self.batch(T+10,*rows,stream="c"*32)
         self.assertEqual(self.summary(T+10)["cycle"]["used"],100)
 
+    def server_api(self, when, method, suffix, body=None):
+        class Local:
+            def read_json(self):
+                return body
+
+            def send_json(self, code, payload):
+                return code, payload
+
+        with patch.object(vt.time, "time", return_value=when):
+            code, result = vt.Handler.api(Local(), method, "/api/servers/1"+suffix, {})
+        self.assertEqual(code, 200)
+        return result
+
+    def test_cycle_rule_change_settles_elapsed_days_first(self):
+        """停机两天后先改计费规则再补报，历史按旧规则，当前周期按新规则。"""
+        day = 86400
+        with vt.txn() as db:
+            db.execute("UPDATE servers SET reset_type='interval', interval_days=1, quota_gb=2 WHERE id=1")
+        self.report(T+3,100)
+        self.server_api(T+2*day,"PUT","",{"reset_type":"manual","billing":"out","quota_gb":5})
+        samples = [[1,T+day+3,T+day+5,120,0],[2,T+2*day-1,T+2*day+1,20,6]]
+        self.batch(T+2*day+3,*samples)
+        self.batch(T+2*day+5,*samples)
+        rows = self.server_api(T+2*day+10,"GET","/cycles")
+        self.assertEqual([(r["start"],r["end"],r["quota_gb"],r["billing"],r["used"]) for r in rows],
+                         [(T+2*day,None,5,"out",3),(T+day,T+2*day,2,"sum",133),(T,T+day,2,"sum",100)])
+        self.assertEqual(sum(r["rx"]+r["tx"] for r in rows),246)
+
+    def test_cycles_endpoint_rolls_over_without_reports(self):
+        with vt.txn() as db:
+            db.execute("UPDATE servers SET reset_type='interval', interval_days=1 WHERE id=1")
+        self.report(T,100)
+        for days in (2, 504):
+            now = T + days*86400
+            rows = self.server_api(now,"GET","/cycles")
+            self.assertEqual(len(rows),days+1)
+            self.assertEqual((rows[0]["start"], rows[0]["end"]), (now, now+86400))
+            self.assertEqual(sum(not r["closed"] for r in rows),1)
+            self.assertEqual(rows[-1]["rx"],100)
+
+    def test_invalid_cycle_backup_rejected_before_replacement(self):
+        self.report(T,100)
+        path = vt.export_backup()
+        bad = sqlite3.connect(path)
+        try:
+            with bad:
+                bad.execute("UPDATE cycles SET end_ts=start_ts")
+        finally:
+            bad.close()
+        self.report(T+1,30)
+        with self.assertRaisesRegex(ValueError, "周期"):
+            vt.restore_backup(path)
+        self.assertEqual(self.summary(T+2)["cycle"]["rx"],130)
+
+    def test_minute_series_bounds_and_stable_grid(self):
+        """分桶不能泄漏未来数据，首个桶不越过所选起点，刷新时保留中间桶。"""
+        self.add_targets()
+        with vt.txn() as db:
+            db.executemany("INSERT INTO metrics_minute(server_id,ts,n,cpu_sum) VALUES(1,?,1,?)",
+                           [(T+60*i,20 if i <= 361 else 100) for i in range(363)])
+            points = vt.metrics_series(db,1,"6h",T+361*60)
+            self.assertLessEqual(len(points),241)
+            self.assertEqual(points[0]["ts"],T+60)
+            self.assertEqual(points[-1]["cpu"],20)
+            later = vt.metrics_series(db,1,"6h",T+362*60)
+            self.assertEqual(points[1:-1],later[:-2])
+            db.executemany("INSERT INTO latency_minute(server_id,task_id,ts,sent,lost) VALUES(1,1,?,1,?)",
+                           [(T+60*i,int(i%2==0)) for i in range(582)])
+            q = {"range":["custom"],"start":[str(T+60)],"end":[str(T+580*60)]}
+            data = vt.latency_series(db,1,q,T+600*60)
+            task = data["tasks"][0]
+            self.assertEqual(data["bucket"],120)
+            self.assertLessEqual(len(task["points"]),301)
+            self.assertEqual(task["points"][0][0],data["start"])
+            self.assertEqual((task["stats"]["loss"],task["stats"]["last_loss"]),(50,100))
+
     def test_17_server_order(self):
         """拖动排序提交 ID 列表后，重新读取首页应保持相同顺序。"""
         class Local:

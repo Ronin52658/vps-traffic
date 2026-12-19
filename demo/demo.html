@@ -858,9 +858,12 @@ html[data-mode="light"] tbody tr:nth-child(even){background:#f3f6fa}
     if (!s.sysSpec) return [];
     const end = s.offlineAgo ? s.last_seen : now;
     const spans = {"1h": 3600, "6h": 21600, "24h": 86400, "7d": 604800};
-    const span = spans[rng] || 240, step = rng in spans ? Math.max(60, Math.floor(span / 240 / 60) * 60) : 3;
+    const span = spans[rng] || 240, step = rng in spans ? Math.max(60, Math.ceil(span / 240 / 60) * 60) : 3;
     const out = [];
-    for (let t = end - span; t <= end; t += step) out.push(metricAt(s, rng in spans ? t - t % step : t));
+    const start = now - span;
+    const first = rng in spans ? start - start % step : start;
+    for (let t = first; t <= end; t += step)
+      out.push(metricAt(s, Math.max(start, t)));
     return out;
   }
 
@@ -947,6 +950,14 @@ const keepLogin = on => { try { on ? localStorage.setItem(LS_KEY, String(Date.no
   ];
   const R = (status, obj) => new Response(JSON.stringify(obj), {status, headers: {"Content-Type": "application/json"}});
 
+  function setGroups(sid, groups) {
+    if (!Array.isArray(groups)) return;
+    for (const g of GR) {
+      g.servers = g.servers.filter(id => id !== sid);
+      if (groups.includes(g.id)) g.servers.push(sid);
+    }
+  }
+
   async function handle(path, method, body, qs) {
     const now = nowS();
     if (path === "/api/site") return R(200, {name: IV.site_name, theme: IV.theme});
@@ -1022,6 +1033,7 @@ const keepLogin = on => { try { on ? localStorage.setItem(LS_KEY, String(Date.no
       const f = clean(body);
       const s = {id: nextId++, note: "", ...f, anchor: f.anchor || iso(now), token: tok(), hourly: new Map(), cycles: [], created_at: now, last_seen: 0, rate_rx: 0, rate_tx: 0, avg: 0, rxShare: 0.5, fresh: true};
       curCycle(s, now); S.push(s);
+      setGroups(s.id, body.groups);
       return R(200, {id: s.id, token: s.token});
     }
     // ---- 分组
@@ -1036,10 +1048,6 @@ const keepLogin = on => { try { on ? localStorage.setItem(LS_KEY, String(Date.no
       const i = GR.findIndex(g => g.id === +gm[1]); if (i < 0) return R(404, {error: "分组不存在"});
       if (method === "DELETE") GR.splice(i, 1); else { GR[i].name = String(body.name || "").trim() || GR[i].name; GR[i].servers = body.servers || []; }
       return R(200, {ok: true});
-    }
-    if (body && Array.isArray(body.groups) && /^\/api\/servers(\/\d+)?$/.test(path) && method !== "GET") {
-      const sid = +(path.split("/")[3] || nextId);
-      GR.forEach(g => { g.servers = g.servers.filter(x => x !== sid); if (body.groups.includes(g.id)) g.servers.push(sid); });
     }
     // ---- 延迟监测（演示数据：按任务和时间生成的稳定伪随机曲线）
     if (path === "/api/latency" && method === "GET") return R(200, {tasks: LT, intervals: [30, 60, 120, 300]});
@@ -1065,11 +1073,18 @@ const keepLogin = on => { try { on ? localStorage.setItem(LS_KEY, String(Date.no
     if (!s) return R(404, {error: "服务器不存在"});
     if (!sub && method === "GET") return R(200, {...summary(s, now), token: s.token});
     if (!sub && method === "PUT") {
+      const c = curCycle(s, now);
       Object.assign(s, clean(body, true));
-      const c = curCycle(s, now); c.end = nextB(s, now); c.quota_gb = s.quota_gb; c.billing = s.billing; curCycle(s, now);
+      setGroups(s.id, body.groups);
+      c.end = nextB(s, now); c.quota_gb = s.quota_gb; c.billing = s.billing;
       return R(200, {ok: true});
     }
-    if (!sub && method === "DELETE") { S.splice(S.indexOf(s), 1); return R(200, {ok: true}); }
+    if (!sub && method === "DELETE") {
+      setGroups(s.id, []);
+      LT.forEach(t => { t.servers = t.servers.filter(id => id !== s.id); });
+      S.splice(S.indexOf(s), 1);
+      return R(200, {ok: true});
+    }
     if (sub === "daily") {
       const [start, days] = parseRange(qs, now), out = [];
       for (let i = 0; i < days; i++) {
@@ -2371,19 +2386,48 @@ function serverForm(s = {}) {
     <div class="actions"><button class="btn primary" type="submit">${s.id ? "保存设置" : "新增服务器"}</button></div>
   </form>`;
 }
-function bindForm(onSubmit) {
+// 每张表单同时只提交一次。切换面板或重新打开同名表单后，旧请求不能再写回。
+function bindSaveForm(selector, error, submit) {
+  const form = $(selector), seq = detailSeq;
+  const current = () => seq === detailSeq && $(selector) === form;
+  const button = form.querySelector('button[type="submit"]');
+  let pending = false;
+  form.onsubmit = async e => {
+    e.preventDefault();
+    if (pending || !current()) return;
+    pending = true;
+    if (button) button.disabled = true;
+    $(error).textContent = "";
+    try { await submit(current); }
+    catch (err) { if (current()) $(error).textContent = err.message; }
+    finally {
+      pending = false;
+      if (button) button.disabled = false;
+    }
+  };
+}
+function bindForm(onSubmit, original = null) {
   const f = $("#srvForm");
   const sync = () => f.querySelectorAll("[data-for]").forEach(el => el.style.display = el.dataset.for === f.reset_type.value ? "" : "none");
   f.reset_type.onchange = sync; sync();
-  f.onsubmit = async e => {
-    e.preventDefault();
+  bindSaveForm("#srvForm", "#formErr", current => {
     const d = Object.fromEntries(new FormData(f));
     d.quota_gb = +d.quota_gb; d.reset_day = +d.reset_day; d.interval_days = +d.interval_days;
     d.notify_offline = f.notify_offline.checked;
-    if ($("#srvGroups")) d.groups = [...f.querySelectorAll("#srvGroups input:checked")].map(i => +i.value);
     if (!d.anchor) delete d.anchor;
-    try { await onSubmit(d); } catch (err) { $("#formErr").textContent = err.message; }
-  };
+    if (original) {
+      // 只写用户改过的字段。服务器返回的 country 可能是自动识别值，输入框对应手动设置。
+      for (const key of Object.keys(d)) {
+        const previous = key === "country" ? original.country_manual : original[key];
+        if (d[key] === previous) delete d[key];
+      }
+    }
+    const groups = [...f.querySelectorAll("#srvGroups input")];
+    // 编辑其他字段时保留其他设备刚修改的分组。新建时仍提交默认勾选的当前分组。
+    if (groups.length && (!original || groups.some(i => i.checked !== i.defaultChecked)))
+      d.groups = groups.filter(i => i.checked).map(i => +i.value);
+    return onSubmit(d, current);
+  });
 }
 
 // Agent 从 GitHub 固定提交安装：先下载 install.sh 并校验 SHA256，通过才运行；install.sh 再校验 agent.sh
@@ -2539,7 +2583,7 @@ function tabSettings(s, current) {
     if (!current()) return;
     await api(`/api/servers/${s.id}`, {method: "PUT", body: JSON.stringify(d)});
     await loadGroups(); if (current()) { toast("已保存设置"); renderDetail(); }
-  });
+  }, s);
   fillAltInstall($("#altBox"), s.token);
   $("#copyBtn").onclick = () => copyText($("#cmd").textContent);
   $("#tokenBtn").onclick = async () => {
@@ -2563,9 +2607,10 @@ function tabSettings(s, current) {
 function openAdd() {
   CUR = null;
   openSheet(`${panelTop("新增服务器")}<div class="card" style="margin-top:16px" id="addBody">${serverForm()}</div>`);
-  bindForm(async d => {
+  bindForm(async (d, current) => {
     const r = await api("/api/servers", {method: "POST", body: JSON.stringify(d)});
     await loadGroups();
+    if (!current()) return;
     $("#addBody").innerHTML = `
       <h3>已新增“${esc(d.name)}”</h3>
       <p class="hint">在这台 VPS 上用 root 运行以下命令，大约一分钟后开始出现数据：</p>
@@ -2790,26 +2835,31 @@ function renderGroupForm(el, g) {
   $("#gAll").onclick = () => f.querySelectorAll("#grpSrv input").forEach(i => i.checked = true);
   $("#gNone").onclick = () => f.querySelectorAll("#grpSrv input").forEach(i => i.checked = false);
   $("#gCancel").onclick = () => { GEDIT = null; renderGroupMgr(); };
+  const seq = detailSeq;
+  const editing = () => seq === detailSeq && GEDIT === g && $("#grpForm") === f;
+  async function saved(message) {
+    if (editing()) { GEDIT = null; toast(message); }
+    await loadGroups();
+    if (seq === detailSeq && !GEDIT) renderGroupMgr();
+    renderList();
+  }
   if (g.id) $("#gDel").onclick = async () => {
     if (!confirm(`删除分组“${g.name}”？里面的服务器不受影响。`)) return;
-    try { await api(`/api/groups/${g.id}`, {method: "DELETE"}); GEDIT = null; toast("已删除分组"); await loadGroups(); renderGroupMgr(); renderList(); }
-    catch (e) { $("#grpErr").textContent = e.message; }
+    try { await api(`/api/groups/${g.id}`, {method: "DELETE"}); await saved("已删除分组"); }
+    catch (e) { if (editing()) $("#grpErr").textContent = e.message; }
   };
-  f.onsubmit = async e => {
-    e.preventDefault();
+  bindSaveForm("#grpForm", "#grpErr", async () => {
     const body = {name: f.name.value, servers: [...f.querySelectorAll("#grpSrv input:checked")].map(i => +i.value)};
-    try {
-      await api(g.id ? `/api/groups/${g.id}` : "/api/groups", {method: g.id ? "PUT" : "POST", body: JSON.stringify(body)});
-      GEDIT = null; toast("已保存分组"); await loadGroups(); renderGroupMgr(); renderList();
-    } catch (err) { $("#grpErr").textContent = err.message; }
-  };
+    await api(g.id ? `/api/groups/${g.id}` : "/api/groups", {method: g.id ? "PUT" : "POST", body: JSON.stringify(body)});
+    await saved("已保存分组");
+  });
 }
 
 /* ---------- 延迟监测：管理测试目标（首页“设置”里进入） ---------- */
-const LATM = {view: "task", data: null, editing: null};
+const LATM = {view: "task", data: null, editing: null, request: 0};
 
 async function openLatency() {
-  CUR = null;
+  CUR = null; LATM.editing = null; LATM.data = null;
   openSheet(`${panelTop("延迟监测")}
     <p class="hint" style="margin:6px 0 4px">Agent 按设定的间隔对目标做 ICMP（ping）或 TCP 连接测试，结果在服务器详情的“延迟”分页查看。数据保留 30 天。</p>
     <div class="lat-bar" style="margin-top:14px">
@@ -2822,9 +2872,21 @@ async function openLatency() {
   await reloadLatMgr();
 }
 async function reloadLatMgr() {
-  try { LATM.data = await api("/api/latency"); if (!SERVERS.length) SERVERS = await api("/api/servers"); }
-  catch (e) { toast(e.message); return; }
-  renderLatMgr();
+  const seq = detailSeq, request = ++LATM.request;
+  const current = () => seq === detailSeq && request === LATM.request;
+  try {
+    const data = await api("/api/latency");
+    if (!current()) return;
+    if (!SERVERS.length) await refresh();
+    if (!current()) return;
+    const initial = !LATM.data;
+    LATM.data = data;
+    if (initial || !LATM.editing) renderLatMgr();
+  } catch (e) {
+    if (!current()) return;
+    if (!LATM.data && $("#latMgr")) $("#latMgr").textContent = e.message;
+    toast(e.message);
+  }
 }
 const srvName = id => (SERVERS.find(s => s.id === id) || {}).name || `#${id}`;
 
@@ -2903,20 +2965,24 @@ function renderLatForm(el, t) {
   $("#selAll").onclick = () => f.querySelectorAll("#latSrv input").forEach(i => i.checked = true);
   $("#selNone").onclick = () => f.querySelectorAll("#latSrv input").forEach(i => i.checked = false);
   $("#latCancel").onclick = () => { LATM.editing = null; renderLatMgr(); };
+  const seq = detailSeq;
+  const editing = () => seq === detailSeq && LATM.editing === t && $("#latForm") === f;
+  async function saved(message) {
+    if (seq !== detailSeq) return;
+    if (editing()) { LATM.editing = null; toast(message); }
+    await reloadLatMgr();
+  }
   if (t.id) $("#latDel").onclick = async () => {
     if (!confirm(`删除“${t.name}”？它的历史延迟数据也会一起删除。`)) return;
-    try { await api(`/api/latency/${t.id}`, {method: "DELETE"}); LATM.editing = null; toast("已删除"); await reloadLatMgr(); }
-    catch (e) { $("#latErr").textContent = e.message; }
+    try { await api(`/api/latency/${t.id}`, {method: "DELETE"}); await saved("已删除"); }
+    catch (e) { if (editing()) $("#latErr").textContent = e.message; }
   };
-  f.onsubmit = async e => {
-    e.preventDefault();
+  bindSaveForm("#latForm", "#latErr", async () => {
     const body = {name: f.name.value, kind: f.kind.value, host: f.host.value.trim(), port: +f.port.value,
                   interval: +f.interval.value, servers: [...f.querySelectorAll("#latSrv input:checked")].map(i => +i.value)};
-    try {
-      await api(t.id ? `/api/latency/${t.id}` : "/api/latency", {method: t.id ? "PUT" : "POST", body: JSON.stringify(body)});
-      LATM.editing = null; toast("已保存"); await reloadLatMgr();
-    } catch (err) { $("#latErr").textContent = err.message; }
-  };
+    await api(t.id ? `/api/latency/${t.id}` : "/api/latency", {method: t.id ? "PUT" : "POST", body: JSON.stringify(body)});
+    await saved("已保存");
+  });
 }
 
 /* ---------- 区间统计（全部服务器） ---------- */

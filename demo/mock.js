@@ -141,9 +141,12 @@
     if (!s.sysSpec) return [];
     const end = s.offlineAgo ? s.last_seen : now;
     const spans = {"1h": 3600, "6h": 21600, "24h": 86400, "7d": 604800};
-    const span = spans[rng] || 240, step = rng in spans ? Math.max(60, Math.floor(span / 240 / 60) * 60) : 3;
+    const span = spans[rng] || 240, step = rng in spans ? Math.max(60, Math.ceil(span / 240 / 60) * 60) : 3;
     const out = [];
-    for (let t = end - span; t <= end; t += step) out.push(metricAt(s, rng in spans ? t - t % step : t));
+    const start = now - span;
+    const first = rng in spans ? start - start % step : start;
+    for (let t = first; t <= end; t += step)
+      out.push(metricAt(s, Math.max(start, t)));
     return out;
   }
 
@@ -230,6 +233,14 @@ const keepLogin = on => { try { on ? localStorage.setItem(LS_KEY, String(Date.no
   ];
   const R = (status, obj) => new Response(JSON.stringify(obj), {status, headers: {"Content-Type": "application/json"}});
 
+  function setGroups(sid, groups) {
+    if (!Array.isArray(groups)) return;
+    for (const g of GR) {
+      g.servers = g.servers.filter(id => id !== sid);
+      if (groups.includes(g.id)) g.servers.push(sid);
+    }
+  }
+
   async function handle(path, method, body, qs) {
     const now = nowS();
     if (path === "/api/site") return R(200, {name: IV.site_name, theme: IV.theme});
@@ -305,6 +316,7 @@ const keepLogin = on => { try { on ? localStorage.setItem(LS_KEY, String(Date.no
       const f = clean(body);
       const s = {id: nextId++, note: "", ...f, anchor: f.anchor || iso(now), token: tok(), hourly: new Map(), cycles: [], created_at: now, last_seen: 0, rate_rx: 0, rate_tx: 0, avg: 0, rxShare: 0.5, fresh: true};
       curCycle(s, now); S.push(s);
+      setGroups(s.id, body.groups);
       return R(200, {id: s.id, token: s.token});
     }
     // ---- 分组
@@ -319,10 +331,6 @@ const keepLogin = on => { try { on ? localStorage.setItem(LS_KEY, String(Date.no
       const i = GR.findIndex(g => g.id === +gm[1]); if (i < 0) return R(404, {error: "分组不存在"});
       if (method === "DELETE") GR.splice(i, 1); else { GR[i].name = String(body.name || "").trim() || GR[i].name; GR[i].servers = body.servers || []; }
       return R(200, {ok: true});
-    }
-    if (body && Array.isArray(body.groups) && /^\/api\/servers(\/\d+)?$/.test(path) && method !== "GET") {
-      const sid = +(path.split("/")[3] || nextId);
-      GR.forEach(g => { g.servers = g.servers.filter(x => x !== sid); if (body.groups.includes(g.id)) g.servers.push(sid); });
     }
     // ---- 延迟监测（演示数据：按任务和时间生成的稳定伪随机曲线）
     if (path === "/api/latency" && method === "GET") return R(200, {tasks: LT, intervals: [30, 60, 120, 300]});
@@ -348,11 +356,18 @@ const keepLogin = on => { try { on ? localStorage.setItem(LS_KEY, String(Date.no
     if (!s) return R(404, {error: "服务器不存在"});
     if (!sub && method === "GET") return R(200, {...summary(s, now), token: s.token});
     if (!sub && method === "PUT") {
+      const c = curCycle(s, now);
       Object.assign(s, clean(body, true));
-      const c = curCycle(s, now); c.end = nextB(s, now); c.quota_gb = s.quota_gb; c.billing = s.billing; curCycle(s, now);
+      setGroups(s.id, body.groups);
+      c.end = nextB(s, now); c.quota_gb = s.quota_gb; c.billing = s.billing;
       return R(200, {ok: true});
     }
-    if (!sub && method === "DELETE") { S.splice(S.indexOf(s), 1); return R(200, {ok: true}); }
+    if (!sub && method === "DELETE") {
+      setGroups(s.id, []);
+      LT.forEach(t => { t.servers = t.servers.filter(id => id !== s.id); });
+      S.splice(S.indexOf(s), 1);
+      return R(200, {ok: true});
+    }
     if (sub === "daily") {
       const [start, days] = parseRange(qs, now), out = [];
       for (let i = 0; i < days; i++) {

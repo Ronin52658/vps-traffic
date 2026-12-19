@@ -18,7 +18,7 @@ function setup() {
   };
   const ctx = vm.createContext({
     document:{querySelector:get,querySelectorAll:()=>[],body:get("body")},
-    fakeApi:path=>new Promise((resolve,reject)=>queue.push({path,resolve,reject})),
+    fakeApi:(path,options)=>new Promise((resolve,reject)=>queue.push({path,options,resolve,reject})),
     setTimeout(){},clearTimeout(){},clearInterval(){},
     setInterval(fn,delay){return delay;}
   });
@@ -228,4 +228,100 @@ test("夏令时跳过的时间无效，时间重复时取第一次",()=>{
   assert.equal(parse("2026-03-08T03:30"),Date.parse("2026-03-08T03:30-04:00")/1000);
   assert.equal(parse("2026-11-01T01:30"),Date.parse("2026-11-01T01:30-04:00")/1000);
   for (const v of ["","2026-02-30T03:30","2026-03-08T02:30"]) assert.ok(Number.isNaN(parse(v)));
+});
+
+const submitEvent = {preventDefault(){}};
+function serverEditor() {
+  const page = setup(), {get,ctx,run} = page;
+  const form = get("#srvForm"), button = {}, group = {value:"9",checked:true,defaultChecked:true};
+  form.reset_type = {value:"monthly"};
+  form.notify_offline = {checked:true};
+  form.querySelector = () => button;
+  form.querySelectorAll = sel => sel.startsWith("#srvGroups") && (!sel.includes(":checked") || group.checked) ? [group] : [];
+  ctx.FormData = class extends Map {
+    constructor(f) { super([["name",f.value],["reset_day","1"],["interval_days","30"],["quota_gb","10"]]); }
+  };
+  run('loadGroups=async()=>{}; fillAltInstall=()=>{}; installCmd=t=>"install-"+t;');
+  return {...page,form,button,group};
+}
+
+test("新增服务器只提交一次，旧响应不能替换新节点的安装命令",async()=>{
+  const {run,form,queue,button,get} = serverEditor();
+  run("openAdd()"); form.value = "A";
+  const first = form.onsubmit(submitEvent);
+  form.onsubmit(submitEvent);
+  assert.equal(queue.length,1);
+  assert.equal(button.disabled,true);
+  assert.deepEqual(JSON.parse(queue[0].options.body).groups,[9]);
+  run("openAdd()"); form.value = "B";
+  const next = form.onsubmit(submitEvent);
+  queue[1].resolve({token:"B"});
+  await next;
+  queue[0].resolve({token:"A"});
+  await first;
+  assert.match(get("#addBody").innerHTML,/install-B/);
+  assert.doesNotMatch(get("#addBody").innerHTML,/install-A/);
+});
+
+test("新增失败可重试，迟到的错误不能写到其他表单",async()=>{
+  const {run,form,queue,button,get} = serverEditor();
+  run("openAdd()");
+  const first = form.onsubmit(submitEvent);
+  queue[0].reject(new Error("failed"));
+  await first;
+  assert.equal(get("#formErr").textContent,"failed");
+  assert.equal(button.disabled,false);
+  const retry = form.onsubmit(submitEvent);
+  run("openAdd()");
+  queue[1].reject(new Error("stale"));
+  await retry;
+  assert.equal(get("#formErr").textContent,"");
+});
+
+test("编辑服务器其他字段保留当前分组，明确取消全选才清空成员关系",async()=>{
+  const {run,form,queue,group} = serverEditor();
+  run('renderDetail=()=>{}; tabSettings({id:1,name:"node"},()=>true)');
+  for (const checked of [true,false]) {
+    group.checked = checked;
+    const saved = form.onsubmit(submitEvent);
+    const request = queue.shift();
+    assert.equal(request.path,"/api/servers/1");
+    const body = JSON.parse(request.options.body);
+    if (checked) assert.equal("groups" in body,false);
+    else assert.deepEqual(body.groups,[]);
+    request.resolve({});
+    await saved;
+  }
+});
+
+test("只改名称时不把旧额度、通知和重置规则写回",async()=>{
+  const {run,form,queue} = serverEditor();
+  run('renderDetail=()=>{}; tabSettings({id:1,name:"old",quota_gb:10,reset_day:1,interval_days:30,notify_offline:true},()=>true)');
+  form.value="renamed";
+  const saved = form.onsubmit(submitEvent);
+  const req = queue.shift();
+  req.resolve({});
+  await saved;
+  assert.deepEqual(JSON.parse(req.options.body),{name:"renamed"});
+});
+
+test("迟到的分组保存不能退出另一张编辑表单",async()=>{
+  const {run,get,queue} = setup();
+  run('renderGroupMgr=()=>{};loadGroups=async()=>{};renderList=()=>{}; GEDIT={};renderGroupForm(document.querySelector("#grpMgr"), GEDIT)');
+  const f=get("#grpForm"); f.name={value:"first"};
+  const save=f.onsubmit(submitEvent);
+  run('openSheet("new"); GEDIT={name:"next"}');
+  queue[0].resolve({});
+  await save;
+  assert.equal(run("GEDIT.name"),"next");
+});
+
+test("重新打开延迟管理不恢复旧编辑目标，乱序请求只采用最新数据",async()=>{
+  const {run,queue} = setup();
+  run('SERVERS=[{id:1}];LATM.editing={id:8}');
+  const first=run("openLatency()"), latest=run("openLatency()");
+  assert.equal(run("LATM.editing"),null);
+  queue[1].resolve({tasks:[],status:"new"}); await latest;
+  queue[0].resolve({tasks:[],status:"old"}); await first;
+  assert.equal(run("LATM.data.status"),"new");
 });

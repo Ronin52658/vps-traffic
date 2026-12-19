@@ -45,6 +45,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from contextlib import contextmanager
+from functools import partial
 from datetime import date, datetime, timedelta, timezone
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -170,8 +171,8 @@ DB_LOCK = threading.Lock()
 # ---------------------------------------------------------------- 数据库
 
 @contextmanager
-def txn():
-    """加锁 + 自动提交/回滚 + 关闭连接"""
+def txn(after_commit=()):
+    """提交成功后按顺序发布内存状态。回调只做短操作或启动后台任务，不可重入数据库锁。"""
     with DB_LOCK:
         conn = db()
         try:
@@ -180,6 +181,14 @@ def txn():
         except BaseException:
             conn.rollback()
             raise
+        else:
+            # 保持提交顺序，防止另一个上报或备份还原先更新缓存。
+            for callback in after_commit:
+                try:
+                    callback()
+                except Exception as exc:
+                    # 数据已落库，调度失败不能让 Agent 重发，也不能阻止后续回调。
+                    print(f"[after_commit] {type(exc).__name__}")
         finally:
             conn.close()
 
@@ -680,17 +689,20 @@ def close_cycle(conn, cyc, reason, at):
 
 def ensure_cycle(conn, srv, now=None):
     """取得当前周期，必要时自动滚动到新周期（旧周期保留）"""
-    now = now or int(time.time())
+    if now is None:
+        now = int(time.time())
     c = conn.execute("SELECT * FROM cycles WHERE server_id=? AND closed=0 ORDER BY id DESC LIMIT 1",
                      (srv["id"],)).fetchone()
     if c is None:
         start = prev_boundary(srv, now)
         return open_cycle(conn, srv, start if start is not None else now)
-    guard = 0
-    while c["end_ts"] is not None and now >= c["end_ts"] and guard < 500:
-        close_cycle(conn, c, "auto", c["end_ts"])
-        c = open_cycle(conn, srv, c["end_ts"])
-        guard += 1
+    # 长期停机后一次补齐历史，不能将尚未结清的旧周期交给改规则、重置或补报操作。
+    while c["end_ts"] is not None and now >= c["end_ts"]:
+        boundary = c["end_ts"]
+        if boundary < 0 or boundary <= c["start_ts"]:
+            raise ValueError("当前周期的结束时间无效，请检查周期记录")
+        close_cycle(conn, c, "auto", boundary)
+        c = open_cycle(conn, srv, boundary)
     return c
 
 
@@ -794,7 +806,7 @@ def fmt_bytes(n):
         n /= 1024
 
 
-def check_alert(conn, srv, cyc):
+def check_alert(conn, srv, cyc, after_commit):
     q = cyc["quota_gb"]
     if q <= 0:
         return
@@ -803,8 +815,9 @@ def check_alert(conn, srv, cyc):
     level = max([lv for lv in ALERT_LEVELS if pct >= lv], default=0)
     if level > cyc["alert_level"]:
         conn.execute("UPDATE cycles SET alert_level=? WHERE id=?", (level, cyc["id"]))
-        tg_send(f"⚠️ {srv['name']} 本周期流量已用 {pct:.1f}%\n"
-                f"已用 {fmt_bytes(used)} / 额度 {q:g} GB")
+        message = (f"⚠️ {srv['name']} 本周期流量已用 {pct:.1f}%\n"
+                   f"已用 {fmt_bytes(used)} / 额度 {q:g} GB")
+        after_commit.append(partial(tg_send, message))
 
 
 # ---------------------------------------------------------------- 业务逻辑
@@ -813,6 +826,17 @@ def check_alert(conn, srv, cyc):
 LAST_REPORT = {}
 # 每台服务器最近的原始采样（内存），给“实时”图表用
 RECENT = collections.defaultdict(lambda: collections.deque(maxlen=240))
+
+
+def record_recovery(name, elapsed):
+    with _RECOVER_LOCK:
+        _RECOVERED.append((name, elapsed))
+
+
+def publish_sample(sid, timestamp, point):
+    LAST_REPORT[sid] = timestamp
+    if point is not None:
+        RECENT[sid].append(point)
 
 
 def _num(v, lo=0.0, hi=1e18):
@@ -941,7 +965,11 @@ def geo_lookup_async(sid, ip):
                 _GEO_FAIL[ip] = time.time() + 3600
         finally:
             _GEO_BUSY.discard(ip)
-    threading.Thread(target=run, daemon=True).start()
+    try:
+        threading.Thread(target=run, daemon=True).start()
+    except RuntimeError:
+        _GEO_BUSY.discard(ip)
+        raise
 
 
 def parse_info(d):
@@ -956,7 +984,7 @@ def parse_info(d):
 IP_FRESH = 86400                # 双栈机器的 IPv4 / IPv6 超过一天没再见到就不显示（例如 IPv6 被撤掉）
 
 
-def note_ip(conn, srv, ip, now):
+def note_ip(conn, srv, ip, now, after_commit):
     """按地址族分别记下这台机器的公网 IPv4 / IPv6；国旗优先按 IPv4 识别"""
     try:
         a = ipaddress.ip_address(ip)
@@ -969,7 +997,7 @@ def note_ip(conn, srv, ip, now):
     v4 = str(a) if fam == "ip4" else (srv["ip4"] if srv["ip4"] and now - srv["ip4_at"] <= IP_FRESH else "")
     cand = v4 or str(a)
     if cand != srv["geo_ip"]:
-        geo_lookup_async(srv["id"], cand)
+        after_commit.append(partial(geo_lookup_async, srv["id"], cand))
 
 
 def report_samples(conn, sid, body, now, rx, tx):
@@ -1064,13 +1092,14 @@ def handle_report(token, body, ip=""):
     now = int(time.time())
     if not TOKEN_RE.fullmatch(token or ""):
         return 401, {"error": "invalid token"}
-    with txn() as conn:
+    after_commit = []
+    with txn(after_commit) as conn:
         srv = conn.execute("SELECT * FROM servers WHERE token=?", (token,)).fetchone()
         if srv is None:
             return 401, {"error": "invalid token"}
         if body.get("ip_only"):
             # 双栈机器的 Agent 每 10 分钟分别用 IPv4、IPv6 各发一次，只用来记地址，不碰流量和在线状态
-            note_ip(conn, srv, ip, now)
+            note_ip(conn, srv, ip, now, after_commit)
             return 200, {"ok": True}
         try:
             samples, (peak_rx, peak_tx), measured, cursor = report_samples(conn, srv["id"], body, now, rx, tx)
@@ -1080,15 +1109,12 @@ def handle_report(token, body, ip=""):
         record_latency(conn, srv["id"], body, now, cursor)
         if samples:
             cyc = ensure_cycle(conn, srv, now)
-            while cyc["end_ts"] is not None and cyc["end_ts"] <= now:
-                cyc = ensure_cycle(conn, srv, now)
             for sample in samples:
                 credit_traffic(conn, srv, cyc, sample)
         if srv["alive_state"] != "online":
             conn.execute("UPDATE servers SET alive_state='online' WHERE id=?", (srv["id"],))
             if srv["alive_state"] == "offline" and srv["notify_offline"] and OFFLINE_NOTIFY:
-                with _RECOVER_LOCK:
-                    _RECOVERED.append((srv["name"], now - srv["last_seen"]))
+                after_commit.append(partial(record_recovery, srv["name"], now - srv["last_seen"]))
         if not samples:
             # 满批重试也会收到新间隔，且可能携带新探测结果。流量、速率和系统指标不重复写入。
             conn.execute("UPDATE servers SET last_seen=?, last_interval=? WHERE id=?", (now, interval, srv["id"]))
@@ -1096,7 +1122,6 @@ def handle_report(token, body, ip=""):
         rx, tx, elapsed = measured
         t = time.time()
         gap = t - LAST_REPORT.get(srv["id"], srv["last_seen"])
-        LAST_REPORT[srv["id"]] = t
         if "samples" not in body:
             elapsed = gap if 0.5 <= gap <= 3600 else 0
             if not elapsed:
@@ -1112,10 +1137,11 @@ def handle_report(token, body, ip=""):
                       srv["peak_rx"] if peak_rx is None else max(peak_rx, srv["peak_rx"] or 0),
                       srv["peak_tx"] if peak_tx is None else max(peak_tx, srv["peak_tx"] or 0), srv["id"]))
         if ip:
-            note_ip(conn, srv, ip, now)
+            note_ip(conn, srv, ip, now, after_commit)
         raw_sys = body.get("sys")
         cached = isinstance(raw_sys, dict) and raw_sys.get("mounts") == "cached"
         sysd = parse_sys(raw_sys, _loads(srv["metrics"]) if cached else None)
+        point = None
         if sysd:
             conn.execute("UPDATE servers SET metrics=? WHERE id=?", (json.dumps(sysd), srv["id"]))
             m = now - now % 60
@@ -1131,18 +1157,18 @@ def handle_report(token, body, ip=""):
                           sysd["load"][0], sysd["mem_used"], sysd["mem_total"],
                           sysd["swap_used"], sysd["swap_total"], sysd["disk_used"], sysd["disk_total"],
                           sysd["tcp"], sysd["udp"], sysd["procs"], rx, tx, elapsed))
-            RECENT[srv["id"]].append({"ts": round(t, 1), "cpu": sysd["cpu"], "load1": sysd["load"][0],
-                                      "mem_used": sysd["mem_used"], "mem_total": sysd["mem_total"],
-                                      "swap_used": sysd["swap_used"], "swap_total": sysd["swap_total"],
-                                      "disk_used": sysd["disk_used"], "disk_total": sysd["disk_total"],
-                                      "rx_rate": rr if elapsed else None, "tx_rate": rt if elapsed else None,
-                                      "tcp": sysd["tcp"], "udp": sysd["udp"],
-                                      "procs": sysd["procs"]})
+            point = {"ts": round(t, 1), "cpu": sysd["cpu"], "load1": sysd["load"][0],
+                     "mem_used": sysd["mem_used"], "mem_total": sysd["mem_total"],
+                     "swap_used": sysd["swap_used"], "swap_total": sysd["swap_total"],
+                     "disk_used": sysd["disk_used"], "disk_total": sysd["disk_total"],
+                     "rx_rate": rr if elapsed else None, "tx_rate": rt if elapsed else None,
+                     "tcp": sysd["tcp"], "udp": sysd["udp"], "procs": sysd["procs"]}
+        after_commit.append(partial(publish_sample, srv["id"], t, point))
         info = parse_info(body.get("info"))
         if info:
             conn.execute("UPDATE servers SET sysinfo=? WHERE id=?", (json.dumps(info, ensure_ascii=False), srv["id"]))
         cyc = conn.execute("SELECT * FROM cycles WHERE id=?", (cyc["id"],)).fetchone()
-        check_alert(conn, srv, cyc)
+        check_alert(conn, srv, cyc, after_commit)
         probes = probes_for(conn, srv["id"])
     # Agent 按 interval 调整上报间隔，按 probes 更新延迟探测任务
     return 200, {"ok": True, "interval": interval, "probes": probes}
@@ -1330,6 +1356,12 @@ def record_latency(conn, sid, body, now, cursor):
 LAT_RANGES = {"1h": 3600, "6h": 6 * 3600, "12h": 12 * 3600, "24h": 86400, "7d": 7 * 86400, "30d": 30 * 86400}
 
 
+def minute_bucket(span, target):
+    """向上取整到完整分钟。以固定时间网格分桶，首尾可各有一个不完整桶。"""
+    unit = target * 60
+    return max(1, (span + unit - 1) // unit) * 60
+
+
 def latency_series(conn, sid, qs, now):
     """按区间分桶（最多约 300 个点）：每个任务的平均延迟、丢包率、抖动、峰值"""
     rng = qs.get("range", ["1h"])[0]
@@ -1345,7 +1377,7 @@ def latency_series(conn, sid, qs, now):
     else:
         end = now
         start = now - LAT_RANGES.get(rng, 3600)
-    bucket = max(60, -(-(end - start) // 300) // 60 * 60)
+    bucket = minute_bucket(end - start, 300)
     tasks = [dict(r) for r in conn.execute("""SELECT t.id, t.name, t.kind, t.host, t.port, t.interval FROM latency_tasks t
                                               JOIN latency_targets g ON g.task_id=t.id WHERE g.server_id=? ORDER BY t.sort, t.id""", (sid,))]
     rows = conn.execute(f"""SELECT task_id, (ts / {bucket}) * {bucket} AS b, SUM(sent) s, SUM(lost) l, SUM(rtt_sum) rs,
@@ -1358,7 +1390,7 @@ def latency_series(conn, sid, qs, now):
         avg = r["rs"] / r["rn"] if r["rn"] else None
         loss = r["l"] / r["s"] * 100 if r["s"] else None
         jit = r["js"] / r["rn"] if r["rn"] else None
-        series[r["task_id"]].append([r["b"], avg, loss, jit, r["mx"] if r["rn"] else None, 1 if r["e"] and not r["s"] else 0])
+        series[r["task_id"]].append([max(start, r["b"]), avg, loss, jit, r["mx"] if r["rn"] else None, 1 if r["e"] and not r["s"] else 0])
         t = tot[r["task_id"]]
         t[0] += r["s"]; t[1] += r["l"]; t[2] += r["rs"]; t[3] += r["rn"]; t[4] += r["js"]
     for t in tasks:
@@ -1435,7 +1467,8 @@ def metrics_series(conn, sid, rng, now):
             return pts
         rng = "1h"
     span = METRIC_RANGES[rng]
-    bucket = max(60, (span // 240) // 60 * 60)
+    start = now - span
+    bucket = minute_bucket(span, 240)
     rows = conn.execute(f"""
         SELECT (ts / {bucket}) * {bucket} AS b, SUM(cpu_sum) / NULLIF(SUM(n), 0) AS cpu, AVG(load1) AS load1,
                AVG(mem_used) AS mem_used, MAX(mem_total) AS mem_total, AVG(swap_used) AS swap_used,
@@ -1443,8 +1476,8 @@ def metrics_series(conn, sid, rng, now):
                AVG(tcp) AS tcp, AVG(udp) AS udp, AVG(procs) AS procs,
                TOTAL(CASE WHEN elapsed>0 THEN rx END) / NULLIF(SUM(elapsed), 0) AS rx_rate,
                TOTAL(CASE WHEN elapsed>0 THEN tx END) / NULLIF(SUM(elapsed), 0) AS tx_rate
-        FROM metrics_minute WHERE server_id=? AND ts>=? GROUP BY b ORDER BY b""", (sid, now - span)).fetchall()
-    return [{"ts": r["b"], **{k: r[k] for k in r.keys() if k != "b"}} for r in rows]
+        FROM metrics_minute WHERE server_id=? AND ts BETWEEN ? AND ? GROUP BY b ORDER BY b""", (sid, start, now)).fetchall()
+    return [{"ts": max(start, r["b"]), **{k: r[k] for k in r.keys() if k != "b"}} for r in rows]
 
 
 def network_trend(conn, gid, hours, now):
@@ -1601,10 +1634,9 @@ def clean_server_input(b, partial=False):
     return out
 
 
-def apply_rule_change(conn, sid, now):
+def apply_rule_change(conn, cyc, now):
     """规则变更后：当前周期保留起点，按新规则重算结束点"""
-    srv = conn.execute("SELECT * FROM servers WHERE id=?", (sid,)).fetchone()
-    cyc = ensure_cycle(conn, srv, now)
+    srv = conn.execute("SELECT * FROM servers WHERE id=?", (cyc["server_id"],)).fetchone()
     # 额度或计费方式改了：告警等级按新额度重算，调高额度后到 80%/95%/100% 仍会提醒
     level = cyc["alert_level"]
     if srv["quota_gb"] > 0:
@@ -1613,8 +1645,7 @@ def apply_rule_change(conn, sid, now):
     else:
         level = 0
     conn.execute("UPDATE cycles SET end_ts=?, quota_gb=?, billing=?, alert_level=? WHERE id=?",
-                 (next_boundary(srv, now), srv["quota_gb"], srv["billing"], level, cyc["id"]))
-    ensure_cycle(conn, srv, now)
+                 (next_boundary(srv, max(now, cyc["start_ts"])), srv["quota_gb"], srv["billing"], level, cyc["id"]))
 
 
 def prune_latency(now):
@@ -1841,6 +1872,9 @@ def normalize_restored(conn):
                  (MAX_QUOTA_GB,))
     conn.execute("UPDATE cycles SET billing='sum' WHERE billing NOT IN ('sum','out','in','max')")
     conn.execute("UPDATE cycles SET closed=CASE WHEN closed=1 THEN 1 ELSE 0 END")
+    if conn.execute("""SELECT 1 FROM cycles WHERE closed=0 AND end_ts IS NOT NULL
+                       AND (end_ts<0 OR end_ts<=start_ts) LIMIT 1""").fetchone():
+        raise ValueError("备份内当前周期的结束时间无效")
     conn.execute("UPDATE cycles SET closed_reason='manual' WHERE closed_reason IS NOT NULL AND closed_reason NOT IN ('auto','manual')")
     conn.execute("UPDATE cycles SET alert_level=0 WHERE alert_level NOT IN (0,80,95,100)")
     conn.execute("""DELETE FROM traffic_hourly WHERE typeof(server_id)!='integer' OR server_id NOT IN (SELECT id FROM servers)
@@ -2569,9 +2603,11 @@ class Handler(BaseHTTPRequestHandler):
                 b = self.read_json()
                 f = clean_server_input(b, partial=True)
                 if f:
+                    # 已到期的周期沿用旧规则结算，新规则只从当前周期生效。
+                    cyc = ensure_cycle(conn, srv, now)
                     sets = ", ".join(f"{k}=?" for k in f)
                     conn.execute(f"UPDATE servers SET {sets} WHERE id=?", (*f.values(), sid))
-                    apply_rule_change(conn, sid, now)
+                    apply_rule_change(conn, cyc, now)
                 if "groups" in b:
                     set_server_groups(conn, sid, b["groups"])
                 return self.send_json(200, {"ok": True})
@@ -2588,6 +2624,7 @@ class Handler(BaseHTTPRequestHandler):
                 day = qs.get("date", [datetime.fromtimestamp(now, TZ).date().isoformat()])[0]
                 return self.send_json(200, hourly_stats(conn, sid, day))
             if sub == "cycles" and method == "GET":
+                ensure_cycle(conn, srv, now)
                 rows = conn.execute("SELECT * FROM cycles WHERE server_id=? ORDER BY start_ts DESC, id DESC",
                                     (sid,)).fetchall()
                 return self.send_json(200, [{
