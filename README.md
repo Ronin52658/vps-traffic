@@ -66,7 +66,7 @@ sh install_panel.sh --domain traffic.example.com --port 8080
 面板首页“设置”→“新增服务器”，复制生成的三行命令，在 VPS 上以 root 运行：
 
 ```sh
-if command -v curl >/dev/null; then curl -fsSL --proto '=https' -o /root/vps-traffic-install.sh <地址>; else wget -q --https-only -O /root/vps-traffic-install.sh <地址>; fi
+if command -v curl >/dev/null; then curl -fsSL --proto '=https' -o /root/vps-traffic-install.sh <地址>; else wget -q --https-only -O /root/vps-traffic-install.sh <地址>; fi &&
 echo "<install.sh 的 SHA256>  /root/vps-traffic-install.sh" | sha256sum -c - && sh /root/vps-traffic-install.sh --ref <提交> --server 'https://traffic.example.com' --token <TOKEN> --interval 3
 rm -f /root/vps-traffic-install.sh
 ```
@@ -79,7 +79,7 @@ rm -f /root/vps-traffic-install.sh
 **VPS 连不上 GitHub**：服务器“设置”里安装命令下方展开“VPS 连不上 GitHub？”，面板会生成两种装法：
 
 - **手动上传**：在能访问 GitHub 的机器上下载固定提交的 `install.sh` 和 `agent.sh`，传到 VPS 的 `/root/`，运行 `sh install.sh --agent-file agent.sh --server ... --token ...`。
-- **经镜像下载**：下载地址前加镜像前缀，并给 install.sh 加 `--mirror https://ghfast.top/`。镜像失效时换别的前缀即可。
+- **经镜像下载（自动切换）**　点击“复制镜像安装命令”，在对应 VPS 上整段执行。`install.sh` 和 `agent.sh` 分别按 `gh-proxy.com` → `ghproxy.net` → GitHub 直连尝试。解析失败、连接超时、下载失败或 SHA256 不匹配时自动换源。所有来源失败会停止并清理临时文件。安装命令含该节点的 Token，只能用于这一台 VPS。
 
 两种方式都照样校验 SHA256，镜像或传输途中被改过的文件装不上。
 
@@ -96,7 +96,8 @@ wget -qO- https://raw.githubusercontent.com/Ronin52658/vps-traffic/main/update.s
 
 - 读取 main 分支的 `agent_pin.json`，下载固定提交的 install.sh 并校验后以 `--upgrade` 运行；面板地址、Token、网卡、间隔沿用原配置，流量数据不受影响。
 - 已是最新时什么都不做；`FORCE=1` 强制重装（`... | FORCE=1 sh`）。
-- 连不上 GitHub：`wget -qO- https://ghfast.top/https://raw.githubusercontent.com/Ronin52658/vps-traffic/main/update.sh | MIRROR=https://ghfast.top/ sh`
+- `update.sh` 启动后先从 GitHub 原始文件服务获取版本清单，失败时改用 GitHub API。脚本文件依次尝试 GitHub 直连、`gh-proxy.com`、`ghproxy.net`。内置备用镜像仅提供脚本，校验值来自版本清单。显式设置 `MIRROR` 会优先从该地址读取清单和脚本，仅可指定自己信任的 HTTPS 前缀。
+- **无法下载 update.sh 或版本清单时**，打开任一节点的“设置”→“VPS 连不上 GitHub？”→“方法二”→“复制批量升级命令”，在已安装 Agent 的 VPS 上执行。这个命令使用当前面板固定的版本和校验值，不含节点 Token，可发给多个会话。各台机器保留原配置，版本相同则跳过。请先确认面板指定的是要部署的版本。
 - 面板没有一键更新，Agent 也不会自动更新，升级始终由你在 VPS 上执行。建议先升一台观察几分钟再批量。
 
 ### 5. 升级面板

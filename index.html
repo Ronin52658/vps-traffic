@@ -1823,25 +1823,63 @@ function installCmd(token) {
   ].join("\n");
   const f = "/root/vps-traffic-install.sh";
   return [
-    dlCmd(f, `https://raw.githubusercontent.com/${a.repo}/${a.commit}/install.sh`),
+    dlCmd(f, `https://raw.githubusercontent.com/${a.repo}/${a.commit}/install.sh`) + " &&",
     `echo "${a.install_sha256}  ${f}" | sha256sum -c - && sh ${f} --ref ${a.commit} --server '${b}' --token ${token} --interval ${META.interval || 3}`,
     `rm -f ${f}`,
   ].join("\n");
 }
 // VPS 连不上 GitHub 时的两种装法：手动上传文件 / 经镜像下载。两种都照样校验 SHA256
-const MIRROR = "https://ghfast.top/";
+// 每个文件独立重试。校验值来自面板的固定版本和已验证的安装脚本，不由镜像提供。
+const MIRRORS = ["https://gh-proxy.com/", "https://ghproxy.net/"];
+function mirrorCmd(token) {
+  const a = META.agent;
+  const skipCurrent = token == null ? String.raw`
+  if [ -f /opt/vps-traffic/agent.sh ] &&
+     echo "$hash  /opt/vps-traffic/agent.sh" | sha256sum -c - >/dev/null 2>&1; then
+    echo "Agent 已是面板指定版本，无需升级"
+    exit 0
+  fi` : "";
+  const args = token == null ? "--upgrade" :
+    `--server '${META.base_url}' --token '${token}' --interval ${META.interval || 3}`;
+  return String.raw`(
+  set -e
+  command -v sha256sum >/dev/null || { echo "需要 sha256sum" >&2; exit 1; }
+  command -v curl >/dev/null || command -v wget >/dev/null || { echo "需要 curl 或 wget" >&2; exit 1; }
+  d=$(mktemp -d) || exit 1
+  trap 'rm -f "$d/install.sh" "$d/agent.sh"; rmdir "$d"' EXIT
+  raw='https://raw.githubusercontent.com/${a.repo}/${a.commit}'
+  fetch() {
+    if command -v curl >/dev/null 2>&1; then
+      curl -fsSL --proto '=https' --connect-timeout 5 -m 20 -o "$2" "$1"
+    else
+      wget -q --https-only -T 15 -t 1 -O "$2" "$1"
+    fi
+  }
+  verified() {
+    for prefix in ${MIRRORS.join(" ")} ''; do
+      echo "下载 $1  $prefix$raw/$1"
+      if fetch "$prefix$raw/$1" "$d/$1" &&
+         echo "$2  $d/$1" | sha256sum -c -; then
+        return 0
+      fi
+      echo "$1 下载或校验失败" >&2
+    done
+    echo "所有来源均不可用，请改用手动上传" >&2
+    return 1
+  }
+  verified install.sh '${a.install_sha256}' || exit 1
+  hash=$(sed -n 's/^AGENT_SHA256="\([0-9a-f]\{64\}\)"$/\1/p' "$d/install.sh")
+  [ -n "$hash" ] || { echo '缺少 Agent 校验值' >&2; exit 1; }${skipCurrent}
+  verified agent.sh "$hash" || exit 1
+  sh "$d/install.sh" --agent-file "$d/agent.sh" ${args}
+)`;
+}
 function altInstallHtml(token) {
   const b = META.base_url, a = META.agent;
   if (!a || a.local_only) return "";
   const raw = `https://raw.githubusercontent.com/${a.repo}/${a.commit}`, iv = META.interval || 3;
   const dl = `curl -fsSLO ${raw}/install.sh\ncurl -fsSLO ${raw}/agent.sh`;
   const off = `cd /root && echo "${a.install_sha256}  install.sh" | sha256sum -c - && sh install.sh --agent-file agent.sh --server '${b}' --token ${token} --interval ${iv} && rm -f install.sh agent.sh`;
-  const f = "/root/vps-traffic-install.sh";
-  const mir = [
-    dlCmd(f, `${MIRROR}${raw}/install.sh`),
-    `echo "${a.install_sha256}  ${f}" | sha256sum -c - && sh ${f} --ref ${a.commit} --mirror ${MIRROR} --server '${b}' --token ${token} --interval ${iv}`,
-    `rm -f ${f}`,
-  ].join("\n");
   return `<details class="alt">
     <summary>VPS 连不上 GitHub？</summary>
     <p class="hint"><b>方法一：手动上传（完全不需要访问 GitHub）</b><br>① 在能访问 GitHub 的机器上（比如面板机器）下载这两个文件：</p>
@@ -1849,17 +1887,30 @@ function altInstallHtml(token) {
     <p class="hint">② 把 <code>install.sh</code> 和 <code>agent.sh</code> 传到 VPS 的 <code>/root/</code>，例如 <code>scp install.sh agent.sh root@VPS地址:/root/</code><br>③ 在 VPS 上用 root 运行：</p>
     <pre class="cmd" id="altOff">${esc(off)}</pre>
     <div class="actions"><button class="btn" data-copy="altOff">复制第 ③ 步命令</button></div>
-    <p class="hint" style="margin-top:14px"><b>方法二：经镜像下载</b>（镜像是第三方服务，可能失效；下载的文件照样校验 SHA256，镜像改不了内容）</p>
-    <pre class="cmd" id="altMir">${esc(mir)}</pre>
-    <div class="actions"><button class="btn" data-copy="altMir">复制镜像命令</button></div>
+    <p class="hint" style="margin-top:14px"><b>方法二：经镜像下载（自动切换）</b></p>
+    <p class="hint">${MIRRORS.map(url=>url.split("/")[2]).join(" → ")} → GitHub 直连。每个文件单独重试，下载失败或 SHA256 不匹配时切换来源。</p>
+    <div class="actions">
+      <button class="btn primary" data-copy="altMir">复制镜像安装命令</button>
+      <button class="btn" data-copy="altUpgrade">复制批量升级命令</button>
+    </div>
+    <p class="hint">安装命令仅供这台 VPS 使用。批量升级命令不含 Token，适用于已安装 Agent 的机器，沿用各自配置。</p>
+    <details class="alt"><summary>查看镜像安装命令</summary>
+      <pre class="cmd" id="altMir">${esc(mirrorCmd(token))}</pre>
+    </details>
+    <details class="alt"><summary>查看批量升级命令</summary>
+      <pre class="cmd" id="altUpgrade">${esc(mirrorCmd(null))}</pre>
+    </details>
   </details>`;
 }
 function fillAltInstall(el, token) {
   el.innerHTML = altInstallHtml(token);
-  el.querySelectorAll("[data-copy]").forEach(btn => btn.onclick = () => copyText($("#" + btn.dataset.copy).textContent));
+  el.querySelectorAll("[data-copy]").forEach(btn => btn.onclick = () => {
+    const pre = el.querySelector("#" + btn.dataset.copy);
+    copyText(pre.textContent, pre);
+  });
 }
 // navigator.clipboard 只在 HTTPS 或 localhost 下可用；用 IP:端口 访问时退回到 execCommand
-function copyText(t) {
+function copyText(t, source) {
   const fallback = () => {
     const ta = document.createElement("textarea");
     ta.value = t; ta.setAttribute("readonly", "");
@@ -1873,7 +1924,12 @@ function copyText(t) {
   };
   const done = ok => {
     if (ok) return toast("已复制命令");
-    const pre = $("#cmd");
+    const pre = source || $("#cmd");
+    if (source) {
+      const details = source.closest("details");
+      if (details) details.open = true;
+      source.scrollIntoView({block:"nearest"});
+    }
     if (pre) { const r = document.createRange(); r.selectNodeContents(pre); const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r); }
     toast("浏览器不允许自动复制，已帮你选中命令，请长按或 Ctrl+C 复制");
   };
@@ -1894,7 +1950,7 @@ function tabSettings(s, current) {
         <button class="btn" id="tokenBtn">重新生成 Token</button>
       </div>
       <div id="altBox"></div>
-      <p class="hint" style="margin-top:10px">${META.agent?.local_only ? "本地版使用随包脚本" : `脚本从 GitHub 固定提交 <code>${esc((META.agent?.commit || "").slice(0, 7))}</code> 下载`}，install.sh 和 agent.sh 都会先校验 SHA256，不一致就中止。默认自动检测默认路由网卡；要指定网卡可在第二行末尾加 <code>--iface eth0</code>。</p>
+      <p class="hint" style="margin-top:10px">${META.agent?.local_only ? "本地版使用随包脚本" : `脚本从 GitHub 固定提交 <code>${esc((META.agent?.commit || "").slice(0, 7))}</code> 下载`}，install.sh 和 agent.sh 都会先校验 SHA256，不一致就中止。默认自动检测默认路由网卡；使用上方直连命令时，指定网卡可在第二行末尾加 <code>--iface eth0</code>。</p>
     </div>
     <div class="card">
       <h3>危险操作</h3>

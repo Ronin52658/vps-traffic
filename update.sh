@@ -4,14 +4,10 @@
 #   wget -qO- https://raw.githubusercontent.com/Ronin52658/vps-traffic/main/update.sh | sh
 #   或：wget -q https://raw.githubusercontent.com/Ronin52658/vps-traffic/main/update.sh && bash update.sh
 #
-# 连不上 GitHub 时经镜像下载（下载的文件照样校验 SHA256，镜像改不了内容）：
-#   wget -qO- https://ghfast.top/https://raw.githubusercontent.com/Ronin52658/vps-traffic/main/update.sh | MIRROR=https://ghfast.top/ sh
-#
-# 做的事情：读取仓库 main 分支的 agent_pin.json（当前固定的提交和 install.sh 的 SHA256）→
-# 下载该提交的 install.sh 并校验 → 运行 install.sh --upgrade（它会再校验 agent.sh 的 SHA256）。
-# 已经是最新版本时什么都不做；FORCE=1 强制重装。
-# 整个脚本包在 main 函数里、最后一行才调用：用 wget -qO- … | sh 时如果下载中途断开，
-# sh 读到的是不完整的函数定义，什么都不会执行，不会只跑了一半
+# GitHub 不可达时可复制面板“方法二”的批量升级命令，直接使用面板固定的版本。
+# MIRROR 可指定自选的 HTTPS 镜像前缀。仅显式指定的镜像可提供版本清单。
+# 从可信清单读取固定版本，分别下载并验证两个脚本，均通过后才执行升级。
+# FORCE=1 可强制重装。最后一行才调用 main，避免管道中途断开执行半个脚本。
 main() {
 set -e
 
@@ -27,31 +23,41 @@ die() { printf '升级失败：%s\n' "$*" >&2; exit 1; }
 [ -f "$CONF" ] || die "这台还没装过 Agent（没有 $CONF），请用面板里这台服务器的安装命令"
 command -v sha256sum >/dev/null 2>&1 || die "缺少 sha256sum（coreutils）"
 if [ -n "$MIRROR" ]; then
-  printf '%s' "$MIRROR" | grep -Eq '^https://[A-Za-z0-9.:/_-]+/$' || die "MIRROR 须为 https:// 开头、/ 结尾，例如 https://ghfast.top/"
+  printf '%s' "$MIRROR" | grep -Eq '^https://[A-Za-z0-9.:/_-]+/$' || die "MIRROR 须为 https:// 开头、/ 结尾，例如 https://gh-proxy.com/"
 fi
 
-fetch() {   # 地址 保存到
+fetch() {   # 地址 保存到 [Accept]
   if command -v curl >/dev/null 2>&1; then
-    curl -fsSL --proto '=https' -m 60 -o "$2" "$1"
+    curl -fsSL --proto '=https' --connect-timeout 5 -m 20 -H "Accept: ${3:-*/*}" -o "$2" "$1"
   elif command -v wget >/dev/null 2>&1; then
-    wget -q --https-only -T 60 -O "$2" "$1"
+    wget -q --https-only -T 15 -t 1 --header="Accept: ${3:-*/*}" -O "$2" "$1"
   else
     die "需要 curl 或 wget"
   fi
 }
 
-T=$(mktemp -d)
-trap 'rm -rf "$T"' EXIT
-RAW="${MIRROR}https://raw.githubusercontent.com/$REPO"
+T=$(mktemp -d) || die "无法创建临时目录"
+trap 'rm -f "$T/pin.json" "$T/install.sh" "$T/agent.sh"; rmdir "$T"' EXIT
+RAW="https://raw.githubusercontent.com/$REPO"
 
-# 1. 当前固定的版本
-fetch "$RAW/main/agent_pin.json" "$T/pin.json" || die "下载 agent_pin.json 失败（连不上 GitHub 可以设置 MIRROR）"
+# 1. 自动备用镜像不能同时提供脚本和校验值。原有 MIRROR 参数仅用于用户信任的源。
 pick() { tr -d '\n' < "$T/pin.json" | sed -n "s/.*\"$1\": *\"\\([0-9a-f]*\\)\".*/\\1/p"; }
-C=$(pick commit)
-H=$(pick install_sha256)
-A=$(pick agent_sha256)
-printf '%s' "$C" | grep -Eq '^[0-9a-f]{40}$' || die "agent_pin.json 里没有有效的提交号"
-printf '%s' "$H" | grep -Eq '^[0-9a-f]{64}$' || die "agent_pin.json 里没有有效的 install.sh 哈希"
+read_pin() {
+  fetch "$1" "$T/pin.json" "application/vnd.github.raw+json" || return 1
+  C=$(pick commit)
+  H=$(pick install_sha256)
+  A=$(pick agent_sha256)
+  printf '%s' "$C" | grep -Eq '^[0-9a-f]{40}$' &&
+    printf '%s' "$H" | grep -Eq '^[0-9a-f]{64}$' &&
+    printf '%s' "$A" | grep -Eq '^[0-9a-f]{64}$'
+}
+if [ -n "$MIRROR" ] && read_pin "$MIRROR$RAW/main/agent_pin.json"; then
+  say "已从指定镜像读取版本"
+elif ! read_pin "$RAW/main/agent_pin.json"; then
+  say "版本清单不可用，切换到 GitHub API"
+  read_pin "https://api.github.com/repos/$REPO/contents/agent_pin.json?ref=main" ||
+    die "无法获取可信版本清单，请使用面板“方法二”的批量升级命令"
+fi
 SHORT=$(printf '%s' "$C" | cut -c1-7)
 
 # 2. 已经是最新就不动
@@ -63,16 +69,28 @@ if [ -f "$AGENT" ] && [ -n "$A" ] && [ "${FORCE:-0}" != 1 ]; then
   fi
 fi
 
-# 3. 下载固定提交的 install.sh，校验后运行升级
-fetch "$RAW/$C/install.sh" "$T/install.sh" || die "下载 install.sh 失败"
-GOT=$(sha256sum "$T/install.sh" | awk '{print $1}')
-[ "$GOT" = "$H" ] || die "install.sh 的 SHA256 校验失败（期望 $H，实际 $GOT）"
-say "install.sh 校验通过（$SHORT），开始升级…"
-if [ -n "$MIRROR" ]; then
-  sh "$T/install.sh" --ref "$C" --upgrade --mirror "$MIRROR"
-else
-  sh "$T/install.sh" --ref "$C" --upgrade
-fi
+# 3. 同一个文件的下载和校验都成功，才可进入下一步。安装操作本身不重试。
+verified() {
+  file=$1 hash=$2
+  set -- "$MIRROR"
+  if [ -n "$MIRROR" ]; then set -- "$@" ''; fi
+  for prefix in https://gh-proxy.com/ https://ghproxy.net/; do
+    if [ "$prefix" != "$MIRROR" ]; then set -- "$@" "$prefix"; fi
+  done
+  for prefix do
+    say "下载 $file  $prefix$RAW/$C/$file"
+    if fetch "$prefix$RAW/$C/$file" "$T/$file" &&
+       echo "$hash  $T/$file" | sha256sum -c -; then
+      return 0
+    fi
+    say "$file 下载或校验失败" >&2
+  done
+  die "$file 所有来源均不可用，未执行安装"
+}
+verified install.sh "$H"
+verified agent.sh "$A"
+say "文件校验通过（$SHORT），开始升级…"
+sh "$T/install.sh" --agent-file "$T/agent.sh" --upgrade
 }
 
 main "$@"

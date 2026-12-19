@@ -127,7 +127,14 @@ function checkMounts() {
   assert.equal(run('altInstallHtml("sample")'), "");
   run("delete META.agent.local_only");
   assert.match(run('installCmd("sample")'), /raw\.githubusercontent\.com\/test\/repo\/abc\/install\.sh/);
-  assert.match(run('altInstallHtml("sample")'), /--mirror/);
+  const alt = run('altInstallHtml("sample")');
+  assert.match(alt, /gh-proxy\.com → ghproxy\.net → GitHub/);
+  assert.match(alt, /data-copy="altMir"/);
+  assert.match(alt, /data-copy="altUpgrade"/);
+  assert.doesNotMatch(alt, /ghfast\.top/);
+  assert.match(run('mirrorCmd("sample")'), /--agent-file .*--token 'sample'/);
+  assert.doesNotMatch(run('mirrorCmd(null)'), /sample|--token|--server/);
+  assert.match(run('mirrorCmd(null)'), /--agent-file .*--upgrade/);
   console.log("PASS 本地安装、已发布版本安装命令");
 }
 async function checkDashboard() {
