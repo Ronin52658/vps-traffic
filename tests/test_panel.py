@@ -93,6 +93,61 @@ class PanelTests(unittest.TestCase):
             history = vt.metrics_series(db, 1, "1h", T + 300)
         self.assertEqual(history[-1]["rx_rate"], 1000)
 
+    def test_clock_skew_rates(self):
+        """时钟快一秒、慢一秒和整段都在未来，峰值与实时、历史和总览使用相同时长。"""
+        for i, skew in enumerate((1, -1, 4), 1):
+            now = T + i * 60
+            end = now + skew
+            sample = [i, end-3, end, 3000, 600]
+            with self.subTest(skew=skew):
+                self.report(now, 3000, tx=600, stream="a"*32, samples=[sample], sys={"cpu":50})
+                self.batch(now+1, sample)
+                view = self.summary(now+1)
+                self.assertEqual(view["cycle"]["used"], i * 3600)
+                self.assertEqual((view["rate_rx"],view["rate_tx"]), (1000,200))
+                self.assertEqual((view["peak_rx"],view["peak_tx"]), (1000,200))
+                with vt.txn() as db:
+                    hist = vt.metrics_series(db, 1, "1h", now+1)[-1]
+                    self.assertEqual((hist["rx_rate"],hist["tx_rate"]), (1000,200))
+                    self.assertEqual(vt.network_trend(db, 0, 1, now+1)["points"][-1], [now,1000,200])
+
+    def test_batch_duration_and_billing(self):
+        """无时长的字节仍计费，速度只用有效样本的总字节除以总时长。"""
+        self.report(T-10)
+        samples = [[1,T-2,T+2,400,40], [2,T+2,T+2,5000,500], [3,T+2,T+3,600,60]]
+        self.report(T+3,6000,tx=600,stream="b"*32,samples=samples,sys={"cpu":20})
+        view = self.summary(T+3)
+        self.assertEqual((view["rate_rx"],view["rate_tx"]), (200,20))
+        self.assertEqual((view["peak_rx"],view["peak_tx"]), (600,60))
+        self.assertEqual(view["cycle"]["used"], 6380)
+        with vt.txn() as db:
+            self.assertEqual(db.execute("SELECT SUM(rx+tx) FROM cycles").fetchone()[0],6600)
+            self.assertEqual(db.execute("SELECT SUM(rx+tx) FROM traffic_hourly").fetchone()[0],6600)
+            self.assertEqual(vt.network_trend(db,0,1,T+3)["points"], [[T,200,20]])
+
+    def test_cpu_missing_and_zero(self):
+        self.report(T+5,sys={"cpu":80})
+        self.report(T+8,sys={"mem":[1024,128]})
+        with vt.txn() as db:
+            self.assertEqual(vt.metrics_series(db,1,"1h",T+8)[0]["cpu"],80)
+            self.assertEqual(vt.network_trend(db,0,1,T+8)["cpu"],[[T,80,80]])
+        self.report(T+10,sys={"cpu":0})
+        self.report(T+60,sys={"mem":[1024,256]})
+        self.report(T+120,sys={"cpu":0})
+        with vt.txn() as db:
+            points = vt.metrics_series(db,1,"1h",T+120)
+            self.assertEqual([p["cpu"] for p in points], [40,None,0])
+            self.assertEqual(points[1]["mem_used"],256)
+            self.assertEqual(vt.network_trend(db,0,1,T+120)["cpu"],[[T,40,40],[T+120,0,0]])
+
+    def test_active_window(self):
+        vt.LAST_VIEW = T
+        for live, window in ((1,90),(60,90),(90,120),(120,150),(299,329)):
+            vt.set_intervals(live,300)
+            for offset, expected in ((live,live),(window-1,live),(window,300)):
+                with self.subTest(live=live, offset=offset), patch.object(vt.time,"time",return_value=T+offset):
+                    self.assertEqual(vt.current_interval(),expected)
+
     def test_05_backup_values(self):
         """正常导出再还原后，最近一份内存、Swap、磁盘快照应保持原值"""
         self.report(T, 10, sys={"mem":[8000,3000,4000,1000],"disk":[50000,20000]})

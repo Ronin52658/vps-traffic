@@ -1890,13 +1890,18 @@ function keepVisibleServer(update) {
   update();
 }
 
+let refreshSeq = 0;
 async function refresh(quiet) {
   const revision = orderRevision;
   if (orderSaving || cancelOrderDrag) return;
+  // 关闭详情可能在轮询期间另发请求。只允许最近一次刷新写入数据和同步状态。
+  const seq = ++refreshSeq;
+  const current = () => seq === refreshSeq && !orderSaving && !cancelOrderDrag && revision === orderRevision;
   try {
     const rows = await api("/api/servers");
+    if (!current()) return;
     if (quiet) await waitForListIdle();
-    if (orderSaving || cancelOrderDrag || revision !== orderRevision) return;
+    if (!current()) return;
     const changed = rows.length !== SERVERS.length || rows.some((s, i) =>
       s.id !== SERVERS[i].id || s.name !== SERVERS[i].name || s.country !== SERVERS[i].country);
     SERVERS = rows;
@@ -1910,6 +1915,7 @@ async function refresh(quiet) {
     else paint();
     if (changed && $("#orderList")) renderOrder();
   } catch (e) {
+    if (!current()) return;
     $("#sync").classList.add("failed");
     $("#sync").textContent = "更新失败";
     if (!quiet && e.message !== "未登录") toast(e.message);
@@ -2099,7 +2105,7 @@ async function loadCharts() {
   }
   const last = pts[pts.length - 1];
   const charts = [
-    ["CPU", `${(last.cpu ?? 0).toFixed(1)}%`, [["cpu", "CPU", "var(--rx)"]], v => v.toFixed(0) + "%", {max: 100, area: true}],
+    ["CPU", last.cpu == null ? "—" : `${last.cpu.toFixed(1)}%`, [["cpu", "CPU", "var(--rx)"]], v => v.toFixed(0) + "%", {max: 100, area: true}],
     ["负载", (last.load1 ?? 0).toFixed(2), [["load1", "1 分钟负载", "var(--tx)"]], v => v.toFixed(2), {area: true}],
     ["内存与 Swap", `${fb(last.mem_used)} / ${fb(last.mem_total)}`,
       [["mem_used", "内存", "var(--rx)"], ["mem_total", "内存总量", "var(--muted)", true], ["swap_used", "Swap", "var(--tx)"]], fb, {}],
@@ -2149,7 +2155,8 @@ function lineChart(pts, series, fmt, opt, rng) {
       if (v == null) { pen = false; continue; }
       d += `${pen ? "L" : "M"}${X(p.ts).toFixed(1)},${Y(+v).toFixed(1)}`; pen = true;
     }
-    if (opt.area && si === 0 && d)
+    // 数据有缺口时只画分段折线，避免底色跨越缺测区间。
+    if (opt.area && si === 0 && d && pts.every(p => p[k] != null))
       lines += `<path d="${d}L${X(x1).toFixed(1)},${Y(0)}L${X(x0).toFixed(1)},${Y(0)}Z" fill="${color}" opacity=".12"/>`;
     lines += `<path d="${d}" fill="none" stroke="${color}" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"${dash ? ' stroke-dasharray="6 5" opacity=".6"' : ""}/>`;
   });
@@ -2173,10 +2180,15 @@ function lineChart(pts, series, fmt, opt, rng) {
     <text class="tip" x="${L}" y="16" font-size="14" fill="var(--ink)"></text></svg>`;
 }
 
+let dailySeq = 0;
 async function tabDaily() {
-  const seq = detailSeq, days = RANGE;
-  const data = await api(`/api/servers/${CUR}/daily?days=${days}`);
-  if (seq !== detailSeq || days !== RANGE) return;
+  const seq = detailSeq, request = ++dailySeq;
+  const current = () => seq === detailSeq && request === dailySeq;
+  let data;
+  try { data = await api(`/api/servers/${CUR}/daily?days=${RANGE}`); }
+  catch (e) { if (current()) toast(e.message); return; }
+  if (!current()) return;
+  resetHourly("hourlyCard");
   const sum = data.reduce((a, d) => [a[0] + d.rx, a[1] + d.tx], [0, 0]);
   $("#tabBody").innerHTML = `
     <div class="card">
@@ -2194,14 +2206,23 @@ async function tabDaily() {
   $("#tabBody").querySelectorAll(".chart-head .seg button").forEach(b => b.onclick = () => { RANGE = +b.dataset.n; tabDaily(); });
 }
 
-let hourlyTimer = null;
-function loadHourly(day, cardId = "hourlyCard") {
-  const seq = detailSeq;
+let hourlyTimer = null, hourlySeq = 0;
+function resetHourly(cardId) {
+  ++hourlySeq;
   clearTimeout(hourlyTimer);
+  const card = $("#" + cardId);
+  if (card) card.style.display = "none";
+}
+function loadHourly(day, cardId = "hourlyCard") {
+  resetHourly(cardId);
+  const seq = detailSeq, request = hourlySeq;
+  const current = () => seq === detailSeq && request === hourlySeq;
   hourlyTimer = setTimeout(async () => {
-    if (seq !== detailSeq) return;
-    const data = await api(`/api/servers/${CUR}/hourly?date=${day}`);
-    if (seq !== detailSeq) return;
+    if (!current()) return;
+    let data;
+    try { data = await api(`/api/servers/${CUR}/hourly?date=${day}`); }
+    catch (e) { if (current()) toast(e.message); return; }
+    if (!current()) return;
     const card = $("#" + cardId); if (!card) return;
     card.style.display = "block";
     card.innerHTML = `<h3>${day} 每小时</h3>
@@ -2222,17 +2243,33 @@ function rangePicker(r, presets) {
     <div class="actions"><button class="btn primary" id="rGo">查询</button></div>
     <p class="err" id="rErr" style="margin-top:8px"></p>`;
 }
-function bindRangePicker(presets, onQuery) {
+function bindRangePicker(presets, initial, result, path, render) {
+  const seq = detailSeq;
+  let latest = 0;
+  const onQuery = async r => {
+    const request = ++latest;
+    const current = () => seq === detailSeq && request === latest;
+    $("#rErr").textContent = "";
+    $(result).textContent = "";
+    resetHourly("rHourly");
+    if (!r.start || !r.end) return $("#rErr").textContent = "请选择开始和结束日期";
+    if (r.end < r.start) return $("#rErr").textContent = "结束日期不能早于开始日期";
+    $(result).textContent = "查询中…";
+    try {
+      const data = await api(`${path}?start=${r.start}&end=${r.end}`);
+      if (current()) render(r, data);
+    } catch (e) {
+      if (!current()) return;
+      $(result).textContent = "";
+      $("#rErr").textContent = e.message;
+    }
+  };
   document.querySelectorAll(".chips .chip").forEach(b => b.onclick = () => {
     const r = presets[+b.dataset.i][1]();
     $("#rStart").value = r.start; $("#rEnd").value = r.end; onQuery(r);
   });
-  $("#rGo").onclick = () => {
-    const r = {start: $("#rStart").value, end: $("#rEnd").value};
-    if (!r.start || !r.end) return $("#rErr").textContent = "请选择开始和结束日期";
-    if (r.end < r.start) return $("#rErr").textContent = "结束日期不能早于开始日期";
-    onQuery(r);
-  };
+  $("#rGo").onclick = () => onQuery({start: $("#rStart").value, end: $("#rEnd").value});
+  onQuery(initial);
 }
 
 async function tabRange(s) {
@@ -2249,29 +2286,22 @@ async function tabRange(s) {
       <p class="hint">按整天统计，含开始和结束两天。小时明细保留 400 天。</p></div>
     <div id="rangeResult"></div>
     <div class="card" id="rHourly" style="margin-top:18px;display:none"></div>`;
-  const run = async r => {
-    $("#rErr").textContent = "";
-    try {
-      const data = await api(`/api/servers/${CUR}/daily?start=${r.start}&end=${r.end}`);
-      if (seq !== detailSeq) return;
-      DRANGE = r;
-      const rx = data.reduce((a, d) => a + d.rx, 0), tx = data.reduce((a, d) => a + d.tx, 0);
-      const used = s.billing === "out" ? tx : s.billing === "in" ? rx : s.billing === "max" ? Math.max(rx, tx) : rx + tx;
-      $("#rangeResult").innerHTML = `
-        <div class="card" style="margin-top:18px">
-          <h3 class="num">${rangeLabel(r)}</h3>
-          ${r.clipped ? '<p class="hint">仅显示最近 400 天内的明细，完整用量请看“周期”。</p>' : ""}
-          ${statWells([["下行", fb(rx), "rx"], ["上行", fb(tx), "tx"], ["合计", fb(rx + tx)], [`计费用量（${BILLING[s.billing]}）`, fb(used)]])}
-          <div class="readout num" id="rReadout">点击柱状图查看当天明细</div>
-          ${barChart(data, d => d.date.slice(5), d => {
-            $("#rReadout").textContent = `${d.date}　↓ ${fb(d.rx)}　↑ ${fb(d.tx)}　合计 ${fb(d.rx + d.tx)}`;
-            loadHourly(d.date, "rHourly");
-          })}
-        </div>`;
-    } catch (e) { if (seq === detailSeq) $("#rErr").textContent = e.message; }
-  };
-  bindRangePicker(presets, run);
-  run(DRANGE);
+  bindRangePicker(presets, DRANGE, "#rangeResult", `/api/servers/${CUR}/daily`, (r, data) => {
+    DRANGE = r;
+    const rx = data.reduce((a, d) => a + d.rx, 0), tx = data.reduce((a, d) => a + d.tx, 0);
+    const used = s.billing === "out" ? tx : s.billing === "in" ? rx : s.billing === "max" ? Math.max(rx, tx) : rx + tx;
+    $("#rangeResult").innerHTML = `
+      <div class="card" style="margin-top:18px">
+        <h3 class="num">${rangeLabel(r)}</h3>
+        ${r.clipped ? '<p class="hint">仅显示最近 400 天内的明细，完整用量请看“周期”。</p>' : ""}
+        ${statWells([["下行", fb(rx), "rx"], ["上行", fb(tx), "tx"], ["合计", fb(rx + tx)], [`计费用量（${BILLING[s.billing]}）`, fb(used)]])}
+        <div class="readout num" id="rReadout">点击柱状图查看当天明细</div>
+        ${barChart(data, d => d.date.slice(5), d => {
+          $("#rReadout").textContent = `${d.date}　↓ ${fb(d.rx)}　↑ ${fb(d.tx)}　合计 ${fb(d.rx + d.tx)}`;
+          loadHourly(d.date, "rHourly");
+        })}
+      </div>`;
+  });
 }
 
 async function tabCycles() {
@@ -2859,40 +2889,34 @@ function openRange() {
     <div class="card" style="margin-top:16px">${rangePicker(GRANGE, presets)}
       <p class="hint">统计${curGroup() ? `“${esc(curGroup().name)}”分组里` : "所有"}服务器在这段时间内的流量，按整天计算，含开始和结束两天。${curGroup() ? "要看全部服务器，先在首页切到“全部”。" : ""}</p></div>
     <div id="gResult"></div>`);
-  const run = async r => {
-    $("#rErr").textContent = "";
-    try {
-      const d = await api(`/api/range?start=${r.start}&end=${r.end}`);
-      GRANGE = r;
-      const g = curGroup();
-      if (g) {   // 只算当前分组
-        d.servers = d.servers.filter(x => g.servers.includes(x.id));
-        d.rx = d.servers.reduce((a, x) => a + x.rx, 0); d.tx = d.servers.reduce((a, x) => a + x.tx, 0);
-      }
-      const sorted = [...d.servers].sort((a, b) => (b.rx + b.tx) - (a.rx + a.tx));
-      $("#gResult").innerHTML = `
-        <div class="card" style="margin-top:18px">
-          <h3 class="num">${rangeLabel(r)}</h3>
-          ${statWells([[g ? "分组下行" : "全部下行", fb(d.rx), "rx"], [g ? "分组上行" : "全部上行", fb(d.tx), "tx"]])}
-          <div class="table-wrap" style="margin-top:10px">
-            <table class="num">
-              <thead><tr><th>服务器</th><th>下行</th><th>上行</th><th>合计</th><th>计费用量</th></tr></thead>
-              <tbody>${sorted.map(x => `<tr data-id="${x.id}" style="cursor:pointer">
-                <td>${esc(x.name)}<br><span class="hint">${BILLING[x.billing]}</span></td>
-                <td>${fb(x.rx)}</td><td>${fb(x.tx)}</td><td>${fb(x.rx + x.tx)}</td><td>${fb(x.used)}</td></tr>`).join("")}
-                <tr class="total"><td>合计</td><td>${fb(d.rx)}</td><td>${fb(d.tx)}</td><td>${fb(d.rx + d.tx)}</td><td>—</td></tr>
-              </tbody>
-            </table>
-          </div>
-          <p class="hint" style="margin-top:10px">点击某台服务器可查看它在这段时间的每日明细。</p>
-        </div>`;
-      $("#gResult").querySelectorAll("tr[data-id]").forEach(tr => tr.onclick = async () => {
-        CUR = +tr.dataset.id; TAB = "range"; DRANGE = {...GRANGE}; await renderDetail();
-      });
-    } catch (e) { $("#rErr").textContent = e.message; }
-  };
-  bindRangePicker(presets, run);
-  run(GRANGE);
+  bindRangePicker(presets, GRANGE, "#gResult", "/api/range", (r, d) => {
+    GRANGE = r;
+    const g = curGroup();
+    if (g) {   // 只算当前分组
+      d.servers = d.servers.filter(x => g.servers.includes(x.id));
+      d.rx = d.servers.reduce((a, x) => a + x.rx, 0); d.tx = d.servers.reduce((a, x) => a + x.tx, 0);
+    }
+    const sorted = [...d.servers].sort((a, b) => (b.rx + b.tx) - (a.rx + a.tx));
+    $("#gResult").innerHTML = `
+      <div class="card" style="margin-top:18px">
+        <h3 class="num">${rangeLabel(r)}</h3>
+        ${statWells([[g ? "分组下行" : "全部下行", fb(d.rx), "rx"], [g ? "分组上行" : "全部上行", fb(d.tx), "tx"]])}
+        <div class="table-wrap" style="margin-top:10px">
+          <table class="num">
+            <thead><tr><th>服务器</th><th>下行</th><th>上行</th><th>合计</th><th>计费用量</th></tr></thead>
+            <tbody>${sorted.map(x => `<tr data-id="${x.id}" style="cursor:pointer">
+              <td>${esc(x.name)}<br><span class="hint">${BILLING[x.billing]}</span></td>
+              <td>${fb(x.rx)}</td><td>${fb(x.tx)}</td><td>${fb(x.rx + x.tx)}</td><td>${fb(x.used)}</td></tr>`).join("")}
+              <tr class="total"><td>合计</td><td>${fb(d.rx)}</td><td>${fb(d.tx)}</td><td>${fb(d.rx + d.tx)}</td><td>—</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="hint" style="margin-top:10px">点击某台服务器可查看它在这段时间的每日明细。</p>
+      </div>`;
+    $("#gResult").querySelectorAll("tr[data-id]").forEach(tr => tr.onclick = async () => {
+      CUR = +tr.dataset.id; TAB = "range"; DRANGE = {...GRANGE}; await renderDetail();
+    });
+  });
 }
 
 /* ---------- 首页服务器和分组排序 ---------- */
@@ -3235,6 +3259,7 @@ fetch("/api/site").then(r => r.json()).then(j => {
   if (j.theme && j.theme !== window.__theme.get()) window.__theme.set(j.theme);
 }).catch(() => {});
 function showLogin() {
+  ++refreshSeq;
   ++trendSeq; trendKey = ""; overviewKey = ""; trendData = null; recentStatus = []; atlasKey = "";
   $("#search").value = "";
   $("#plot").textContent = "";
@@ -3243,14 +3268,14 @@ function showLogin() {
   $("#mainView").hidden = true; $("#loginView").hidden = false;
   $("#sheet").classList.remove("open"); document.body.style.overflow = ""; clearInterval(timer);
 }
-// 实时刷新：页面可见时按设置的间隔拉取（最快 2 秒）；切到后台或锁屏时暂停，回来立刻刷新
+// 实时刷新：页面可见时按设置的间隔拉取（最快 1 秒）；切到后台或锁屏时暂停，回来立刻刷新
 let ticking = false;
 for (const event of ["scroll", "touchstart", "touchmove", "touchend", "touchcancel"]) {
   window.addEventListener(event, noteListScroll, {passive:true});
 }
 function startLive() {
   clearInterval(timer);
-  timer = setInterval(liveTick, Math.max(2, META.interval || 3) * 1000);
+  timer = setInterval(liveTick, Math.max(1, META.interval || 3) * 1000);
 }
 let groupsAt = 0;
 async function liveTick() {

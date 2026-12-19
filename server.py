@@ -151,7 +151,7 @@ def _load_agent_pin():
 AGENT_PIN = _load_agent_pin()
 DEFAULT_INTERVAL = 3            # 有人在看面板时的上报/刷新间隔（秒）
 DEFAULT_IDLE = 60               # 没人看面板时的上报间隔（秒），省流量
-VIEW_ACTIVE_SEC = 90            # 最近这么久内有人访问面板，就算“有人在看”
+VIEW_ACTIVE_SEC = 90            # 页面活跃窗口下限，长轮询间隔另留 30 秒余量
 REPORT_INTERVAL = DEFAULT_INTERVAL
 IDLE_INTERVAL = DEFAULT_IDLE
 LAST_VIEW = 0.0
@@ -476,7 +476,7 @@ def set_intervals(live=None, idle=None):
 
 def current_interval():
     """有人在看面板时用实时间隔，否则用空闲间隔"""
-    if time.time() - LAST_VIEW < VIEW_ACTIVE_SEC:
+    if time.time() - LAST_VIEW < max(VIEW_ACTIVE_SEC, REPORT_INTERVAL + 30):
         return REPORT_INTERVAL
     return max(REPORT_INTERVAL, IDLE_INTERVAL)
 
@@ -958,9 +958,9 @@ def note_ip(conn, srv, ip, now):
 
 
 def report_samples(conn, sid, body, now, rx, tx):
-    """返回尚未入账的样本及其上下行峰值（字节/秒），旧 Agent 用上报间隔另算。"""
+    """返回待入账样本、方向峰值，以及计算平均速率用的收发字节和原始时长。"""
     if "samples" not in body:
-        return [(now, now, rx, tx)], (None, None)
+        return [(now, now, rx, tx)], (None, None), (rx, tx, 0)
     stream, rows = body.get("stream"), body["samples"]
     if not isinstance(stream, str) or not re.fullmatch(r"[a-f0-9]{32}", stream):
         raise ValueError("invalid stream")
@@ -970,6 +970,7 @@ def report_samples(conn, sid, body, now, rx, tx):
     last = cursor[0] if cursor else 0
     result = []
     peak_rx = peak_tx = None
+    measured_rx = measured_tx = elapsed = 0
     previous = 0
     total_rx = total_tx = 0
     for row in rows:
@@ -985,11 +986,15 @@ def report_samples(conn, sid, body, now, rx, tx):
             continue
         if not now - HOURLY_KEEP_DAYS * 86400 <= end <= now + 300:
             start = end = now
-        # 补报时逐条取峰值。使用采样原始时长，避免时钟略快时截短分母，放大峰值。
+        # 峰值和平均速率都用原始时长。无有效时长的流量仍入账，不混入其他样本的速率。
         duration = end - start
         if 0 < duration <= 3600:
+            measured_rx += down
+            measured_tx += up
+            elapsed += duration
             peak_rx = max(peak_rx or 0, down / duration)
             peak_tx = max(peak_tx or 0, up / duration)
+        # 只有按小时、周期分摊时才限制截止时间。
         end = min(end, now)
         # 长期停机时没有中间采样，无法可靠拆分，按采样结束时刻入账。
         if not 0 <= end - start <= 3600:
@@ -1000,7 +1005,7 @@ def report_samples(conn, sid, body, now, rx, tx):
     if result:
         conn.execute("""INSERT INTO report_cursor(server_id,stream,seq) VALUES(?,?,?)
                         ON CONFLICT(server_id,stream) DO UPDATE SET seq=excluded.seq""", (sid, stream, previous))
-    return result, (peak_rx, peak_tx)
+    return result, (peak_rx, peak_tx), (measured_rx, measured_tx, elapsed)
 
 
 def credit_traffic(conn, srv, current, sample):
@@ -1053,7 +1058,7 @@ def handle_report(token, body, ip=""):
             note_ip(conn, srv, ip, now)
             return 200, {"ok": True}
         try:
-            samples, (peak_rx, peak_tx) = report_samples(conn, srv["id"], body, now, rx, tx)
+            samples, (peak_rx, peak_tx), measured = report_samples(conn, srv["id"], body, now, rx, tx)
         except ValueError as e:
             return 400, {"error": str(e)}
         if not samples:
@@ -1063,7 +1068,7 @@ def handle_report(token, body, ip=""):
             cyc = ensure_cycle(conn, srv, now)
         for sample in samples:
             credit_traffic(conn, srv, cyc, sample)
-        rx, tx = sum(v[2] for v in samples), sum(v[3] for v in samples)
+        rx, tx, elapsed = measured
         if srv["alive_state"] != "online":
             conn.execute("UPDATE servers SET alive_state='online' WHERE id=?", (srv["id"],))
             if srv["alive_state"] == "offline" and srv["notify_offline"] and OFFLINE_NOTIFY:
@@ -1072,8 +1077,8 @@ def handle_report(token, body, ip=""):
         t = time.time()
         gap = t - LAST_REPORT.get(srv["id"], srv["last_seen"])
         LAST_REPORT[srv["id"]] = t
-        measured = sum(end - start for start, end, _, _ in samples)
-        elapsed = measured or (gap if 0.5 <= gap <= 3600 else 0)
+        if "samples" not in body:
+            elapsed = gap if 0.5 <= gap <= 3600 else 0
         rr, rt = (rx / elapsed, tx / elapsed) if elapsed else (0, 0)
         if "samples" not in body and elapsed:
             peak_rx, peak_tx = rr, rt
@@ -1092,14 +1097,16 @@ def handle_report(token, body, ip=""):
         if sysd:
             conn.execute("UPDATE servers SET metrics=? WHERE id=?", (json.dumps(sysd), srv["id"]))
             m = now - now % 60
+            # n 只计有效 CPU 样本。其他指标照常记录，实测 0% 也应计入均值。
             conn.execute("""INSERT INTO metrics_minute(server_id,ts,cpu_sum,n,load1,mem_used,mem_total,swap_used,swap_total,
-                              disk_used,disk_total,tcp,udp,procs,rx,tx,elapsed) VALUES(?,?,?,1,?,?,?,?,?,?,?,?,?,?,?,?,?)
-                            ON CONFLICT(server_id,ts) DO UPDATE SET cpu_sum=cpu_sum+excluded.cpu_sum, n=n+1,
+                              disk_used,disk_total,tcp,udp,procs,rx,tx,elapsed) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                            ON CONFLICT(server_id,ts) DO UPDATE SET cpu_sum=cpu_sum+excluded.cpu_sum, n=n+excluded.n,
                               load1=excluded.load1, mem_used=excluded.mem_used, mem_total=excluded.mem_total,
                               swap_used=excluded.swap_used, swap_total=excluded.swap_total, disk_used=excluded.disk_used,
                               disk_total=excluded.disk_total, tcp=excluded.tcp, udp=excluded.udp, procs=excluded.procs,
                               rx=rx+excluded.rx, tx=tx+excluded.tx, elapsed=elapsed+excluded.elapsed""",
-                         (srv["id"], m, sysd["cpu"] or 0, sysd["load"][0], sysd["mem_used"], sysd["mem_total"],
+                         (srv["id"], m, sysd["cpu"] or 0, int(sysd["cpu"] is not None),
+                          sysd["load"][0], sysd["mem_used"], sysd["mem_total"],
                           sysd["swap_used"], sysd["swap_total"], sysd["disk_used"], sysd["disk_total"],
                           sysd["tcp"], sysd["udp"], sysd["procs"], rx, tx, elapsed))
             RECENT[srv["id"]].append({"ts": round(t, 1), "cpu": sysd["cpu"], "load1": sysd["load"][0],
@@ -1362,7 +1369,7 @@ def metrics_series(conn, sid, rng, now):
     span = METRIC_RANGES[rng]
     bucket = max(60, (span // 240) // 60 * 60)
     rows = conn.execute(f"""
-        SELECT (ts / {bucket}) * {bucket} AS b, SUM(cpu_sum) / MAX(SUM(n), 1) AS cpu, AVG(load1) AS load1,
+        SELECT (ts / {bucket}) * {bucket} AS b, SUM(cpu_sum) / NULLIF(SUM(n), 0) AS cpu, AVG(load1) AS load1,
                AVG(mem_used) AS mem_used, MAX(mem_total) AS mem_total, AVG(swap_used) AS swap_used,
                MAX(swap_total) AS swap_total, AVG(disk_used) AS disk_used, MAX(disk_total) AS disk_total,
                AVG(tcp) AS tcp, AVG(udp) AS udp, AVG(procs) AS procs,
