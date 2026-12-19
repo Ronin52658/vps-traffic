@@ -226,4 +226,59 @@ async function checkDashboard() {
   assert.doesNotMatch(content("cluster")+content("nodeStats"), /NaN|Infinity/);
   console.log("PASS 总览分组、离线节点、月度流量、峰值名称转义、负载与空数据");
 }
-check().then(checkOrder).then(checkMounts).then(checkDashboard).catch(e=>{ console.error(e); process.exitCode=2; });
+async function checkMobileScroll() {
+  const list = element("#list"), sheet = element("#sheet"), calls = [];
+  let y = 1600, start = 1500, time = 0, resume;
+  ctx.window = {
+    innerWidth:430, innerHeight:870, get scrollY(){return y;},
+    scrollBy(x, dy){ assert.equal(x,0); calls.push(dy); y += dy; }
+  };
+  ctx.performance = {now:()=>time};
+  ctx.setTimeout = (resolve, ms) => { resume = () => { time += ms; resolve(); }; };
+  sheet.classList.contains = () => false;
+  const row = (id, offset) => ({
+    dataset:{id}, isConnected:true,
+    getBoundingClientRect() {
+      const top = start + offset - y;
+      return {top, bottom:top+270};
+    }
+  });
+  list.getBoundingClientRect = () => ({top:start-y-1200});
+  list.children = [row("1",0),row("2",280),row("3",560)];
+  const position = () => list.children[1].getBoundingClientRect().top;
+  ctx.paint = () => { start -= 156; };
+  run("keepVisibleServer(paint)");
+  assert.equal(position(),180);
+  assert.deepEqual(calls,[-156]);
+  ctx.paint = () => { start += 156; y += 156; };
+  run("keepVisibleServer(paint)");
+  assert.deepEqual(calls,[-156], "浏览器已经校正时不能重复补偿");
+  ctx.paint = () => {
+    list.children[1].isConnected = false;
+    list.children = [row("4",0),row("2",328),row("3",608)];
+  };
+  run("keepVisibleServer(paint)");
+  assert.equal(position(),180);
+  assert.deepEqual(calls,[-156,48]);
+  ctx.paint = () => { start += 32; };
+  const pending = run("noteListScroll(); waitForListIdle().then(() => keepVisibleServer(paint))");
+  time += 90; y += 70;
+  run("noteListScroll()");
+  resume();
+  await Promise.resolve();
+  assert.deepEqual(calls,[-156,48], "惯性滚动期间不能干预位置");
+  resume();
+  await pending;
+  assert.equal(position(),110, "按停止滚动后的位置校正");
+  assert.deepEqual(calls,[-156,48,32]);
+  sheet.classList.contains = () => true;
+  run("keepVisibleServer(paint)");
+  sheet.classList.contains = () => false;
+  ctx.window.innerWidth = 1200;
+  run("keepVisibleServer(paint)");
+  ctx.window.innerWidth = 430; y = 0;
+  run("keepVisibleServer(paint)");
+  assert.deepEqual(calls,[-156,48,32], "弹窗、桌面、页首不主动滚动");
+  console.log("PASS 手机列表保持可见服务器位置，兼容惯性滚动、列表重建与浏览器自动补偿");
+}
+check().then(checkOrder).then(checkMounts).then(checkDashboard).then(checkMobileScroll).catch(e=>{ console.error(e); process.exitCode=2; });

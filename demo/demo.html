@@ -567,6 +567,8 @@ html[data-mode="light"] tbody tr:nth-child(even){background:#f3f6fa}
   .stats strong{font-size:16px}
 }
 @media(max-width:705px){
+  /* 首页按服务器定位，避免浏览器另选实时变化的文字作为滚动锚点。 */
+  #mainView{overflow-anchor:none}
   .list{grid-template-columns:minmax(0,1fr)}
   /* 预留 100.0% 的宽度，避免数值进位反复触发换行，导致下方卡片整体位移。 */
   .res .k b{min-width:6.3ch;text-align:right}
@@ -1355,10 +1357,11 @@ async function loadGroups() {
   const revision = ++groupRevision;
   let groups;
   try { groups = await api("/api/groups"); } catch (e) { return; }
+  await waitForListIdle();
   if (groupSaving || cancelOrderDrag || revision !== groupRevision) return;
   GROUPS = groups;
   if (GROUP && !curGroup()) GROUP = 0;
-  renderGroupBar();
+  keepVisibleServer(renderGroupBar);
   if ($("#groupOrder") && !GEDIT) renderGroupMgr();
 }
 function renderGroupBar() {
@@ -1713,16 +1716,22 @@ async function loadTrend() {
   trendKey = key; trendAt = Date.now();
   try {
     const data = await api(`/api/trend?group=${GROUP}&hours=${trendHours}`);
+    await waitForListIdle();
     if (seq === trendSeq) {
       trendData = data;
-      drawTrend(box, data, trendHours);
-      renderTiles();
+      keepVisibleServer(() => {
+        drawTrend(box, data, trendHours);
+        renderTiles();
+      });
     }
   } catch (e) {
+    await waitForListIdle();
     if (seq === trendSeq) {
       trendData = null;
-      box.textContent = "速率趋势暂时不可用";
-      renderTiles();
+      keepVisibleServer(() => {
+        box.textContent = "速率趋势暂时不可用";
+        renderTiles();
+      });
     }
   }
 }
@@ -1842,19 +1851,63 @@ function changeLayout(mode) {
   try { localStorage.setItem("vt-layout",mode); } catch(e) {}
 }
 
+// 手机惯性滚动时先收数据，等滚动停下再改布局，避免 scrollBy 打断手势。
+let listMovingUntil = 0;
+function mobileList() {
+  return typeof window !== "undefined" && window.innerWidth <= 705 &&
+    !$("#mainView").hidden && !$("#sheet").classList.contains("open");
+}
+function noteListScroll() {
+  if (mobileList()) listMovingUntil = performance.now() + 180;
+}
+async function waitForListIdle() {
+  while (listMovingUntil && mobileList()) {
+    const remaining = listMovingUntil - performance.now();
+    if (remaining <= 0) break;
+    await new Promise(resolve => setTimeout(resolve, remaining));
+  }
+}
+// 只包裹同步的被动刷新。请求返回后才取坐标，不把用户拉回发请求时的位置。
+function keepVisibleServer(update) {
+  if (!mobileList() || window.scrollY <= 0) return update();
+  const list = $("#list");
+  if (list.getBoundingClientRect().top > 0) return update();
+  const line = window.innerHeight / 3;
+  for (const row of list.children) {
+    const {top, bottom} = row.getBoundingClientRect();
+    if (!row.dataset.id || bottom < line) continue;
+    if (top >= window.innerHeight) break;
+    const id = row.dataset.id;
+    update();
+    // 节点增删或顺序改变时，找到重建后的同一台服务器。
+    const current = row.isConnected ? row : Array.from(list.children).find(r => r.dataset.id === id);
+    if (current) {
+      const delta = current.getBoundingClientRect().top - top;
+      if (Math.abs(delta) >= 1) window.scrollBy(0, delta);
+    }
+    return;
+  }
+  update();
+}
+
 async function refresh(quiet) {
   const revision = orderRevision;
   if (orderSaving || cancelOrderDrag) return;
   try {
     const rows = await api("/api/servers");
+    if (quiet) await waitForListIdle();
     if (orderSaving || cancelOrderDrag || revision !== orderRevision) return;
     const changed = rows.length !== SERVERS.length || rows.some((s, i) =>
       s.id !== SERVERS[i].id || s.name !== SERVERS[i].name || s.country !== SERVERS[i].country);
     SERVERS = rows;
-    const sync = $("#sync");
-    sync.classList.remove("failed");
-    sync.innerHTML = `<i class="led on"></i>更新于 ${new Date().toLocaleTimeString("zh-CN",{timeZone:META.tz || undefined,hour12:false})}`;
-    renderList();
+    const paint = () => {
+      const sync = $("#sync");
+      sync.classList.remove("failed");
+      sync.innerHTML = `<i class="led on"></i>更新于 ${new Date().toLocaleTimeString("zh-CN",{timeZone:META.tz || undefined,hour12:false})}`;
+      renderList();
+    };
+    if (quiet) keepVisibleServer(paint);
+    else paint();
     if (changed && $("#orderList")) renderOrder();
   } catch (e) {
     $("#sync").classList.add("failed");
@@ -3192,6 +3245,9 @@ function showLogin() {
 }
 // 实时刷新：页面可见时按设置的间隔拉取（最快 2 秒）；切到后台或锁屏时暂停，回来立刻刷新
 let ticking = false;
+for (const event of ["scroll", "touchstart", "touchmove", "touchend", "touchcancel"]) {
+  window.addEventListener(event, noteListScroll, {passive:true});
+}
 function startLive() {
   clearInterval(timer);
   timer = setInterval(liveTick, Math.max(2, META.interval || 3) * 1000);
