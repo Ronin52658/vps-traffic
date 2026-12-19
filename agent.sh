@@ -212,10 +212,17 @@ info_json() {
 probe_icmp() {
   # 字面 IP 指定协议族；域名交给 ping 自己选（纯 IPv6 的机器也能 ping 域名）
   case "$1" in *:*) f=-6 ;; *[!0-9.]*) f="" ;; *) f=-4 ;; esac
-  $TMO ping $f -n -q -c 5 -i 1 -W 2 -- "$1" 2>/dev/null | awk '
+  $TMO ping $f -n -c 5 -i 1 -W 2 -- "$1" 2>/dev/null | awk '
+    /time[=<]/ && !/DUP!/ {
+      sub(/^.*time[=<][ ]*/, "")
+      if ($0 !~ /^[0-9]/) next
+      cur = $1 + 0
+      if (count) { d = cur - prev; jitter += (d < 0 ? -d : d) }
+      prev = cur; count++
+    }
     /packets transmitted/ {s=$1; r=$4}
-    /(rtt|round-trip)/ {split($0, a, "="); gsub(/[ a-z]/, "", a[2]); n=split(a[2], v, "/"); avg=v[2]; mx=v[3]; if (n >= 4) jit=v[4]}
-    END { if (s == "") print "0 -1 0 0 0"; else printf "%d %d %s %s %s\n", s, r, (avg == "" ? 0 : avg), (jit == "" ? 0 : jit), (mx == "" ? 0 : mx) }'
+    /(rtt|round-trip)/ {split($0, a, "="); gsub(/[ a-z]/, "", a[2]); split(a[2], v, "/"); avg=v[2]; mx=v[3]}
+    END { if (s == "") print "0 -1 0 0 0"; else printf "%d %d %s %.3f %s\n", s, r, (avg == "" ? 0 : avg), (count > 1 ? jitter / (count - 1) : 0), (mx == "" ? 0 : mx) }'
 }
 
 # TCP：连 3 次，只量建立连接的时间（连不上或超过 2 秒算丢失）
@@ -299,8 +306,11 @@ lat_json() {
       *) continue ;;
     esac
     printf '%s' "$line" | grep -Eq '^\[[0-9]{1,9},[0-9]{1,4},-?[0-9]{1,4}(,[0-9]{1,6}(\.[0-9]{1,6})?){3}\]$' || continue
+    # 文件名中的完成秒在重发时不变，包括升级前已排队的六字段结果。
+    stamp=${f%%.*}
+    case "$stamp" in ""|0*|*[!0-9]*) continue ;; esac
     [ $first = 1 ] || printf ','
-    printf '%s' "$line"; first=0
+    printf '%s,%s]' "${line%?}" "$stamp"; first=0
   done
   printf ']'
 }
