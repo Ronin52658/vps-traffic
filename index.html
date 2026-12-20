@@ -200,7 +200,6 @@ html[data-mode="light"] .dashboard .dash-card{border-color:#c5d2e5;box-shadow:0 
   .wrap{max-width:2048px;padding-inline:clamp(30px,2.75vw,58px)}
 }
 @media(min-width:1640px){
-  .list:not(.compact){grid-template-columns:repeat(4,minmax(0,1fr))}
 }
 @media(max-width:1130px){
   .dashboard{grid-template-columns:repeat(2,minmax(0,1fr))}
@@ -692,21 +691,6 @@ html:not([data-skin=classic]) header{min-height:72px}
 html:not([data-skin=classic]) .row .flag img{box-shadow:0 0 0 1px #8392a92b}
 html:not([data-skin=classic]) .row .mini{height:4px}
 html:not([data-skin=classic]) .row .quota .mini{height:6px;margin:6px 0}
-html:not([data-skin=classic]) .list:not(.compact) .row{
-  display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px 8px;padding:17px 18px;
-}
-html:not([data-skin=classic]) .list:not(.compact) :is(.row-head,.res,.quota){grid-column:1/-1}
-html:not([data-skin=classic]) .list:not(.compact) .res .v{display:none}
-html:not([data-skin=classic]) .list:not(.compact) :is(.transfer,.usage-band){display:contents}
-html:not([data-skin=classic]) .list:not(.compact) .quota{border-bottom:1px solid var(--line);padding-bottom:11px}
-html:not([data-skin=classic]) .list:not(.compact) .peak{grid-area:4/3}
-html:not([data-skin=classic]) .list:not(.compact) :is(.peak,.transfer>span){
-  display:grid;grid-template-columns:1fr;line-height:1.45;gap:2px;font-size:12px;padding:0;
-}
-html:not([data-skin=classic]) .list:not(.compact) :is(.peak,.transfer>span+span){padding-left:clamp(5px,.7vw,12px)}
-html:not([data-skin=classic]) .list:not(.compact) .peak small{font-size:11px}
-html:not([data-skin=classic]) .list:not(.compact) :is(.peak,.transfer) b{font-weight:550}
-html:not([data-skin=classic]) .list:not(.compact) .transfer .icon{margin-right:2px}
 [data-skin=sky] .skin-overview:not([hidden]){display:grid;grid-template-columns:1.9fr minmax(330px,1fr);gap:18px}
 [data-skin=sky] .dashboard{display:none}
 [data-skin=sky] .logo,[data-skin=night] .logo{background:var(--accent);width:33px;height:33px;padding:0;display:grid;place-items:center;border-radius:10px;transform:none}
@@ -753,14 +737,11 @@ html:not([data-skin=classic]) .list:not(.compact) .transfer .icon{margin-right:2
   .brand{gap:6px}
   .brand h1{font-size:16px}
   html .brand .logo{width:24px;height:24px}
-  html:not([data-skin=classic]) .list:not(.compact) .row{padding:14px 12px;gap:12px 4px}
   .demo-label{display:none}
 }
 @media(max-width:375px){
   header .brand .logo{display:none}
   .header-tools .btn{padding-inline:6px}
-  html:not([data-skin=classic]) .list:not(.compact) :is(.peak,.transfer>span){font-size:10.5px}
-  html:not([data-skin=classic]) .list:not(.compact) :is(.peak,.transfer) .icon{width:11px}
 }
 /* 夜航：地区点阵、速率与每日/每月用量。大屏的紧凑视图按列对齐。 */
 html[data-skin="night"] .skin-overview:not([hidden]){
@@ -1012,6 +993,124 @@ html[data-skin=sand]{
   [data-skin=sand] .sand-meter{margin-top:5px}
   .sand-reading div{font-size:1.1em}
 }
+
+/* 首页卡片和紧凑视图复用同一个节点，刷新时仅更新变化的内容。 */
+.cap-read{display:block;font-size:11px;line-height:1.35;color:var(--muted);overflow-wrap:anywhere}
+.resource-dials>div,.sand-res>div{min-width:0}
+.sand-res{grid-template-columns:.65fr 1.18fr 1.18fr}
+@media(min-width:761px) and (max-width:1099px){
+  .sand-res{grid-template-columns:auto;max-width:100px}
+  .sand-res b{display:inline;margin-left:5px}
+}
+.row{cursor:pointer}
+.row .server-id,.node-foot button{border:0;background:none;text-align:left;padding:0;max-width:100%}
+.row .specs .icon,.processor .icon,.node-foot .icon{width:1em;height:1em;vertical-align:-.12em;margin-right:6px}
+.compact .resource-box{display:contents}
+.compact .up-extra{display:none}
+.compact .row :is(.processor,.go,.probe,.node-foot,.quota-pct,.quota .v),
+html .list.compact .row .transfer>.rate-plot{display:none}
+html .list.compact .row .res>div:not(:first-child) .v{display:block;white-space:normal;overflow:visible;line-height:1.3;overflow-wrap:anywhere}
+.compact .row .machine .specs svg{display:none}
+.compact .res .k span{white-space:normal}
+.compact .row .resource-box::before{display:none}
+.list:not(.compact){grid-template-columns:repeat(2,minmax(0,1fr));gap:20px;align-items:start}
+.list:not(.compact) .row{
+  --card-tint:color-mix(in srgb,var(--well) 53%,var(--surface));
+  --bar:color-mix(in srgb,var(--track) 64%,var(--surface));
+  container:node / inline-size;gap:0;padding:clamp(16px,1.65vw,24px);border-radius:20px;
+}
+[data-skin=sky] .list:not(.compact) .row{--card-tint:#f7f9fc;--bar:#eaf0f6;--tx:#009ebf;--rx:#2764ef}
+.list:not(.compact) .row-head{gap:10px;align-items:flex-start}
+.list:not(.compact) .identity{flex:1}
+.list:not(.compact) .name{font-size:clamp(16px,3.65cqw,21px);letter-spacing:-.25px}
+.list:not(.compact) .flag img{width:1.42em;height:1em;border-radius:4px;font-size:clamp(16px,3.65cqw,21px)}
+.list:not(.compact) .status{background:color-mix(in srgb,currentColor 10%,transparent);padding:3px 12px;border-radius:20px;font-size:clamp(12px,2.9cqw,16px)}
+.go{display:grid;place-items:center;width:32px;height:32px;border-radius:50%;background:var(--well);color:var(--muted)}
+.row:hover .go,.row:focus-within .go{background:var(--rx);color:var(--surface)}
+.list:not(.compact) .machine,.processor{font-size:clamp(12px,3cqw,16px);color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.list:not(.compact) .machine{margin-top:3px}
+.list:not(.compact) .load-one{display:none}
+.processor{font-size:clamp(12px,2.8cqw,15px);margin:9px 0 16px}
+.list:not(.compact) .resource-box{
+  display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:clamp(12px,3.2cqw,22px) 4%;
+  background:var(--card-tint);border-radius:clamp(14px,4cqw,24px);padding:clamp(10px,3cqw,18px);
+}
+.list:not(.compact) .resource-box :is(.res,.usage-band){display:contents}
+.list:not(.compact) .resource-box :is(.peak,.quota-value,.sub),html .list:not(.compact) .res::before,
+html .list:not(.compact) .res>div::before{display:none}
+.list:not(.compact) .resource-box .k{align-items:center;flex-wrap:nowrap;gap:3px}
+.list:not(.compact) .resource-box .k,.list:not(.compact) .resource-box .k b{font-size:clamp(12px,3cqw,16px)}
+.list:not(.compact) .resource-box .k b{min-width:0;white-space:nowrap;text-align:right}
+.list:not(.compact) .resource-box .mini{height:clamp(6px,1.5cqw,9px);margin:6px 0 0;background:var(--bar)}
+.list:not(.compact) .resource-box .v{margin-top:6px;line-height:1.4;font-size:clamp(11px,2.7cqw,15px);white-space:normal;overflow:visible;overflow-wrap:anywhere}
+.list:not(.compact) .resource-box .res>div:first-child .lv0{background:var(--rx)}
+.list:not(.compact) .resource-box .res>div:nth-child(2) .lv0{background:var(--tx)}
+.list:not(.compact) .resource-box .res>div:nth-child(3) .lv0{background:var(--ok)}
+.list:not(.compact) .resource-box div:has(>.mini .lv1)>.k b{color:var(--warn)}
+.list:not(.compact) .resource-box div:has(>.mini .lv2)>.k b{color:var(--danger)}
+.list:not(.compact) .transfer{grid-template-columns:minmax(0,1fr) 26%;gap:5px 8px;justify-content:stretch;border:0;margin:16px 0 14px;padding:0;line-height:1.45}
+.list:not(.compact) .transfer>span{display:flex;justify-content:start;align-items:center;border:0;padding:0;gap:clamp(6px,2.6cqw,16px)}
+.list:not(.compact) .transfer b{color:var(--ink);font-size:clamp(12px,3.1cqw,17px)}
+.list:not(.compact) .transfer .icon{width:1.1em;height:1.1em;stroke-width:2}
+.list:not(.compact) .transfer .rx .icon{color:var(--rx)}
+.list:not(.compact) .transfer .tx .icon{color:var(--tx)}
+.list:not(.compact) .transfer>span:nth-child(2){gap:5px}
+.list:not(.compact) .transfer>span:nth-child(2) b,.list:not(.compact) .transfer small{color:var(--muted);font-weight:400;font-size:clamp(11px,2.6cqw,15px)}
+.list:not(.compact) .transfer>span:first-child small{position:absolute;clip-path:inset(50%);width:1px;overflow:hidden}
+.list:not(.compact) .transfer .rate-plot{grid-area:1/2/3/3}
+.micro{display:block;width:100%;height:clamp(26px,6cqw,40px);overflow:visible;min-width:0}
+.row .probe{
+  display:grid;gap:9px;background:color-mix(in srgb,var(--surface) 50%,var(--card-tint));
+  color:var(--muted);border:1px solid var(--bar);border-radius:clamp(14px,4cqw,22px);
+  font-size:clamp(12px,2.8cqw,16px);padding:11px clamp(10px,3cqw,18px);text-align:left
+}
+.probe-head,.row .empty-probe,.node-foot,.targets,.target{display:flex;align-items:center;gap:7px;min-width:0}
+.probe .icon{width:1.2em;height:1.2em}
+.probe strong{color:var(--ink)}
+.probe-head small{padding:1px 7px;border-radius:9px;background:color-mix(in srgb,currentColor 9%,transparent)}
+.probe .micro{margin-left:auto;width:26%;height:30px}
+.row .problem{color:var(--warn);background:color-mix(in srgb,var(--warn) 5%,var(--surface));border-color:color-mix(in srgb,var(--warn) 24%,transparent)}
+.row .probe:hover{border-color:currentColor}
+.targets .target{flex:1;gap:3px;border-radius:18px;background:var(--surface);padding:4px 8px;font-size:clamp(11px,2.4cqw,14px)}
+.target:before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor;flex:none}
+.target>span{margin-right:auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted)}
+.target em{font-style:normal;color:var(--danger)}
+.target b,.target em,.probe-head>*{flex-shrink:0;white-space:nowrap}
+.empty-probe span{font-size:.9em;margin-left:auto}
+.node-foot{justify-content:space-between;flex-wrap:wrap;border-top:1px solid var(--line);margin-top:16px;padding-top:12px;color:var(--muted);font-size:clamp(11px,2.7cqw,15px)}
+.node-foot button{color:inherit;min-height:24px}
+.node-foot .due{color:var(--danger)}
+.node-foot button:hover{color:var(--rx);text-decoration:underline}
+@container node (max-width:485px){
+  .go{width:25px;height:25px}
+  .go .icon{width:15px;height:15px}
+  .list:not(.compact) .status{padding:2px 7px}
+  .list:not(.compact) .row-head{gap:6px}
+  .targets{flex-wrap:wrap}
+  .targets .target{flex-basis:42%}
+  .target:last-child:nth-child(3){flex-basis:100%}
+  .list:not(.compact) .resource-box .k{display:flex;flex-wrap:wrap}
+  .list:not(.compact) .resource-box .k b:not(.quota-value){display:inline}
+  .list:not(.compact) .resource-box .k span{font-size:11px}
+  .list:not(.compact) .transfer>span{gap:6px}
+  .node-foot{margin-top:12px;padding-top:8px}
+}
+@container node (max-width:355px){
+  .up-extra{display:none}
+  .list:not(.compact) .resource-box .k{display:block}
+  .list:not(.compact) .resource-box .k b:not(.quota-value){display:block;text-align:left;font-size:15px}
+  .list:not(.compact) .transfer{grid-template-columns:minmax(0,1fr) 22%}
+  .list:not(.compact) .transfer .icon{width:12px;margin-right:1px}
+  .list:not(.compact) .transfer>span:nth-child(2){gap:3px}
+  .probe .micro{width:20%}
+  .targets .target{flex-basis:100%}
+  .list:not(.compact) .resource-box .res>div:first-child .v{letter-spacing:-.35px}
+}
+@media(max-width:850px){
+  .list:not(.compact){grid-template-columns:minmax(0,1fr);gap:14px}
+  .list:not(.compact) .row{padding:14px;border-radius:16px}
+}
+
 </style>
 </head>
 <body>
@@ -1211,7 +1310,7 @@ const clamp = v => Math.min(100, Math.max(0, v));
 function upText(sec) {
   if (sec == null) return "";
   const d = Math.floor(sec / 86400), h = Math.floor(sec / 3600);
-  return d >= 1 ? `在线 ${d} 天` : h >= 1 ? `在线 ${h} 小时` : `在线 ${Math.max(1, Math.floor(sec / 60))} 分钟`;
+  return d >= 1 ? `在线 ${d} 天<span class="up-extra">${h%24} 小时</span>` : h >= 1 ? `在线 ${h} 小时` : `在线 ${Math.max(1, Math.floor(sec / 60))} 分钟`;
 }
 function durText(sec) {
   if (sec == null) return "—";
@@ -1278,45 +1377,119 @@ function transferColumn(label, down, up) {
   </span>`;
 }
 
+// 迷你图使用同一批上报的实际样本。缺测断线，单个点不补成整段历史。
+function cardChart(points, probe = false) {
+  if (!points?.length) return "";
+  const max = Math.max(1,...points.flatMap(p=>probe ? [p[1]] : p).filter(Number.isFinite));
+  const x = i => points.length === 1 ? 98 : +(1+i*98/(points.length-1)).toFixed(2);
+  const trace = (idx, color) => {
+    let d = "", last = false;
+    points.forEach((p,i)=>{
+      const value = p[idx];
+      if (!Number.isFinite(value)) { last=false; return; }
+      const y = (probe ? 16 : 29) - (probe ? 13 : 26)*value/max;
+      d += (last ? "L" : "M")+x(i)+" "+y.toFixed(2)+(last ? "" : "h.1");
+      last = true;
+    });
+    return d ? `<path d="${d}" stroke="${color}" vector-effect="non-scaling-stroke"/>` : "";
+  };
+  const losses = probe ? points.map((p,i)=>Number.isFinite(p[2]) && p[2]>0 ?
+    `M${x(i)} 25v-${Math.max(3,p[2]*.10)}` : "").join("") : "";
+  const lines = probe ? trace(1,"currentColor")+`<path d="M0 25H100" stroke="currentColor" opacity=".6"/><path d="${losses}" stroke="var(--danger)"/>`
+    : trace(0,"var(--rx)")+trace(1,"var(--tx)");
+  return `<svg class="micro" viewBox="0 0 100 32" preserveAspectRatio="none" fill="none" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${lines}</svg>`;
+}
+function probeStrip(s) {
+  const data = s.latency, tasks = data?.tasks || [];
+  const icon = lineIcon("M5 5a10 10 0 0 0 0 14M19 5a10 10 0 0 1 0 14M8 8a6 6 0 0 0 0 8M16 8a6 6 0 0 1 0 8M14 12a2 2 0 1 1-4 0 2 2 0 0 1 4 0");
+  if (!tasks.length) return `<button class="probe empty-probe" data-jump="targets">${icon}延迟探测<span>未配置探测目标</span></button>`;
+  const active = t => s.online && !t.error && Number.isFinite(t.last);
+  const loss = t => s.online && !t.error && Number.isFinite(t.last_loss) ? t.last_loss : null;
+  const label = t => !s.online ? "离线" : t.error ? "探测失败" : active(t) ? +t.last.toFixed(1)+" ms" : loss(t)===100 ? "超时" : "等待探测";
+  const avg = values => values.length ? +(values.reduce((a,b)=>a+b,0)/values.length).toFixed(1) : null;
+  const rtt = avg(tasks.filter(active).map(t=>t.last)), lost = avg(tasks.map(loss).filter(Number.isFinite));
+  const warn = tasks.some(t=>loss(t)>0 || s.online && t.error);
+  const chips = tasks.map(t=>`<span class="target" title="${esc(t.name)}"><span>${esc(t.name)}</span><b>${label(t)}</b>${loss(t)>0?`<em>·${+loss(t).toFixed(1)}%</em>`:""}</span>`).join("");
+  // 曲线与上面的汇总口径一致，按探测分钟对齐，缺测项不参与计算。
+  const buckets = new Map();
+  for (const t of tasks) for (const [ts,ms,percent] of t.points || []) {
+    if (!buckets.has(ts)) buckets.set(ts,{times:[],losses:[]});
+    const b = buckets.get(ts);
+    if (Number.isFinite(ms)) b.times.push(ms);
+    if (Number.isFinite(percent)) b.losses.push(percent);
+  }
+  const points = Array.from(buckets, ([ts,b])=>[ts,avg(b.times),avg(b.losses)]).sort((a,b)=>a[0]-b[0]);
+  const first = tasks[0];
+  const state = rtt != null ? rtt+" ms" : tasks.every(t=>label(t)===label(first)) ? label(first) : "暂无数据";
+  return `<button class="probe${warn?" problem":""}" data-jump="latency" title="下列目标最近有效延迟与丢包率的平均值，曲线按分钟汇总，红线表示丢包。点击查看全部目标">
+    <span class="probe-head">${icon}延迟 <strong>${state}</strong>${lost!=null?`<small>丢包 ${lost}%</small>`:""}${data.count>tasks.length?`<b>+${data.count-tasks.length}</b>`:""}${cardChart(points,true)}</span>
+    <span class="targets">${chips}</span>
+  </button>`;
+}
+function expiryText(date) {
+  if (!date) return "设置到期日";
+  const days = daysBetween(todayIso(),date)-1;
+  return days < 0 ? `已到期 ${-days} 天` : days===0 ? "今天到期" : days+" 天后到期";
+}
+function osMark(os) {
+  if (/windows/i.test(os)) return lineIcon("M3 6l18-3v18L3 18ZM11 5v14M3 12h18");
+  if (/debian/i.test(os)) return `<svg class="icon" style="color:#dc3463" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22C1 15 3 3 13 3c8 0 9 12 2 12-6 0-6-8-1-8 4 0 3 5 1 5"/></svg>`;
+  return lineIcon("M3 5h18v14H3zM7 9l3 3-3 3M13 15h4");
+}
 function card(s) {
   const y = s.online ? s.sys : null, i = s.info || {}, k = cycleInfo(s);
   const memP = hasUsage(y?.mem_used, y?.mem_total) ? pctOf(y.mem_used, y.mem_total) : null;
   const diskP = hasUsage(y?.disk_used, y?.disk_total) ? pctOf(y.disk_used, y.disk_total) : null;
   const disks = y?.mounts?.filter(m => !m.remote && m.total).length || 0;
   const status = s.online ? upText(y?.uptime) || "在线" : s.last_seen ? "离线" : "尚未上报";
-  const specs = [shortOs(i.os), i.cores ? `${i.cores} 核` : "", !s.online && s.last_seen ? `最后在线 ${fd(s.last_seen,true).slice(5)}` : ""].filter(Boolean);
+  const virt = i.virt==="none" ? "物理机" : /^(kvm|lxc|qemu)$/i.test(i.virt) ? i.virt.toUpperCase() : i.virt;
+  const specs = [shortOs(i.os),virt,i.arch].filter(Boolean).join(" · ");
   const reset = k.daysLeft !== null ? `${k.daysLeft} 天后重置` : "手动重置";
   const update = META.agent?.local_only ? "请使用本地包中的 install.sh 和 agent.sh 更新，详见 README" : "在这台 VPS 上运行仓库里的 update.sh 升级";
-  const load = y?.load?.map(v => v == null ? "–" : v.toFixed(2)).join(" ") || "—";
-  return `<button class="row${s.online ? "" : " offline"} num" data-id="${s.id}">
+  const load = y?.load?.map(v => v == null ? "–" : v.toFixed(2)).join(" / ") || "—";
+  const swap = hasUsage(y?.swap_used,y?.swap_total) ? " · Swap "+Math.round(pctOf(y.swap_used,y.swap_total))+"%" : y?.swap_total===0 ? " · 无 Swap" : "";
+  const quota = k.quota>0 ? quotaText(k.c.used,s.quota_gb) : fb(k.c.used)+" / ∞";
+  const cycleLabel = s.reset_type==="monthly" ? "月度流量" : "周期流量";
+  const since = !s.online && s.last_seen ? "最后在线 "+fd(s.last_seen,true) : "";
+  const expiry = expiryText(s.expires_on);
+  return `<article class="row${s.online ? "" : " offline"} num" data-id="${s.id}">
     <div class="row-head">
       <div class="identity">
-        <div class="server-id"><span class="flag">${flag(s.country)}</span><span class="name" title="${esc(s.name)}">${esc(s.name)}</span></div>
-        <div class="machine" title="${esc(specs.join(" · "))}"><span class="specs">${esc(specs.join("  ·  "))}</span>${s.agent_outdated ? `<span class="warn" title="${update}">Agent 需更新</span>` : ""}${Number.isFinite(y?.load?.[0]) ? `<span class="load-one" title="1 分钟系统负载">负载 ${y.load[0].toFixed(2)}</span>` : ""}</div>
+        <button class="server-id" title="${esc(s.name)} · 查看详情"><span class="flag">${flag(s.country)}</span><span class="name">${esc(s.name)}</span></button>
+        <div class="machine" title="${esc(specs)}"><span class="specs">${osMark(i.os)}${esc(specs)||"暂无系统信息"}</span>${s.agent_outdated ? `<span class="warn" title="${update}">Agent 需更新</span>` : ""}${Number.isFinite(y?.load?.[0]) ? `<span class="load-one" title="1 分钟系统负载">负载 ${y.load[0].toFixed(2)}</span>` : ""}</div>
       </div>
-      <span class="status"><i class="led ${s.online ? "on" : ""}"></i>${status}</span>
+      <span class="status" title="${since}"><i class="led ${s.online ? "on" : ""}"></i>${status}</span>
+      <span class="go" aria-hidden="true">${lineIcon("M6 18 18 6M6 6h12v12")}</span>
     </div>
+    <div class="processor" title="${esc(i.cpu_model)}">${lineIcon("M5 5h14v14H5zM9 9h6v6H9zM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3")}${esc(i.cpu_model || "暂无 CPU 型号")}</div>
+    <div class="resource-box">
     <div class="res">
-      ${resCell("CPU", y?.cpu, load)}
-      ${resCell("内存", memP, memP == null ? "—" : usedOf(y.mem_used, y.mem_total))}
+      ${resCell(i.cores ? "CPU · "+(+i.cores)+" 核" : "CPU", y?.cpu, "负载 "+load)}
+      ${resCell("内存"+swap, memP, memP == null ? "—" : usedOf(y.mem_used, y.mem_total))}
       ${resCell(disks > 1 ? `硬盘 · ${disks} 卷` : "硬盘", diskP, diskP == null ? "—" : usedOf(y.disk_used, y.disk_total))}
     </div>
     <div class="usage-band">
-      <div class="quota">
-        <div class="k"><span>周期流量</span><b>${quotaText(k.c.used,s.quota_gb)}</b></div>
+      <div class="quota" title="${BILLING[s.billing]||""} · ${reset}">
+        <div class="k"><span>${cycleLabel}</span><b class="quota-value">${quota}</b><b class="quota-pct">${k.pct == null ? "∞" : k.pct.toFixed(1)+"%"}</b></div>
         <div class="mini" title="竖线标记当前周期的时间进度">
           ${k.quota > 0 ? `<span class="${k.hot ? "lv2" : lv(k.pct)}" style="width:${clamp(k.pct)}%"></span>` : ""}
           ${k.timePct != null && k.quota > 0 ? `<span class="knob" style="left:${k.timePct}%"></span>` : ""}
         </div>
-        <div class="sub"><span class="${k.hot ? "pace-hot" : ""}">${k.pct == null ? "不限量" : k.pct.toFixed(1) + "%"} · ${BILLING[s.billing]}</span><span title="${fd(k.c.end)}">${reset}</span></div>
+        <div class="v">${quota}</div>
+        <div class="sub"><span class="${k.hot ? "pace-hot" : ""}">${k.pct == null ? "不限量" : k.pct.toFixed(1) + "%"} · ${BILLING[s.billing]||""}</span><span title="${fd(k.c.end)}">${reset}</span></div>
       </div>
       ${peakBandwidth(s)}
+    </div>
     </div>
     <div class="transfer">
       ${transferColumn("实时网速", s.online ? fr(s.rate_rx) : "—", s.online ? fr(s.rate_tx) : "—")}
       ${transferColumn("总流量", totalBytes(s.total?.rx), totalBytes(s.total?.tx))}
+      <span class="rate-plot" title="近期上下行网速 · 最大带宽 ↓ ${bandwidth(s.peak_rx)} ↑ ${bandwidth(s.peak_tx)}">${s.online?cardChart(s.rate_history):""}</span>
     </div>
-  </button>`;
+    ${probeStrip(s)}
+    <div class="node-foot"><span>${lineIcon("m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5")}${since||`TCP ${y?.tcp??"—"} · UDP ${y?.udp??"—"} · ${y?.procs??"—"} 进程`}</span>
+      <button data-jump="settings" title="${esc(s.expires_on||"设置到期日")}" class="${s.expires_on && s.expires_on<=todayIso()?"due":""}">${expiry}</button></div>
+  </article>`;
 }
 
 /* ---------- 分组：首页只显示当前分组的服务器，顶部汇总也只算这些 ---------- */
@@ -1507,10 +1680,10 @@ const sandMarks = Array.from({length:91}, (_,i)=>{
   const xy = r => `${(111+r*Math.sin(angle)).toFixed(1)} ${(107-r*Math.cos(angle)).toFixed(1)}`;
   return `M${xy(97)}L${xy(i%9 ? 79 : 73)}`;
 });
-function sandGauge(sv,on,cpu,rates) {
+function sandGauge(sv,on,cpu,resources) {
   const ratio = sv.length ? on.length/sv.length : 0;
   const filled = Math.round(ratio*sandMarks.length);
-  const resource = (title,v) => `<div>${title}<b>${v==null ? "—" : Math.round(v)+"%"}</b></div>`;
+  const resource = (title,v,amount="") => `<div>${title}<b>${v==null ? "—" : Math.round(v)+"%"}</b>${amount}</div>`;
   return `<h2>集群概览</h2><div class="sand-meter">
     <svg viewBox="0 0 222 181" stroke-width="2.7" aria-hidden="true">
       <path d="${sandMarks.slice(filled).join("")}" stroke="#c9c4b8"/>
@@ -1521,7 +1694,7 @@ function sandGauge(sv,on,cpu,rates) {
       <div><b>${on.length}</b> / ${sv.length}</div>
       <strong>${sv.length ? (100*ratio).toFixed(1)+"% 在线" : "暂无节点"}</strong>
     </div></div>
-    <div class="sand-res">${resource("CPU",cpu)}${resource("内存",rates[0])}${resource("硬盘",rates[1])}</div>`;
+    <div class="sand-res">${resource("CPU",cpu)}${resources.map(r=>resource(r.label,r.pct,r.amount)).join("")}</div>`;
 }
 
 function drawAtlas() {
@@ -1687,6 +1860,9 @@ function renderCluster(sv, on, cpu) {
     ["流量",limited.reduce((n,s)=>n+s.cycle.used,0),limited.reduce((n,s)=>n+s.quota_gb*GiB,0)]
   ];
   const rates = pairs.map(([,used,total])=>total ? pctOf(used,total) : null);
+  const resources = pairs.slice(0,2).map(([label,used,total],i)=>({
+    label, pct:rates[i], amount:`<small class="cap-read">${total ? usedOf(used,total) : "—"}</small>`
+  }));
   const high = on.filter(s=>{
     const y = s.sys || {};
     return Math.max(y.cpu || 0,pctOf(y.mem_used,y.mem_total),pctOf(y.disk_used,y.disk_total),
@@ -1701,7 +1877,7 @@ function renderCluster(sv, on, cpu) {
   const rings = pairs.map(([label,used,total],i)=>{
     const v = rates[i];
     const title = total ? `${label === "流量" ? "有额度服务器的计费周期用量" : "在线服务器"} · ${fb(used)} / ${fb(total)}` : "暂无数据";
-    return `<div title="${title}"><div class="ring">${ticks(v)}<b>${v==null?"—":Math.round(v)+"%"}</b></div>${label}</div>`;
+    return `<div title="${title}"><div class="ring">${ticks(v)}<b>${v==null?"—":Math.round(v)+"%"}</b></div>${label}${resources[i]?.amount || ""}</div>`;
   }).join("");
   const html = `<div class="load-dial" title="CPU、内存、硬盘与周期流量使用率的平均值，忽略无数据项，各项上限 100%">
     ${ticks(load,true)}<div class="dial-read"><b>${load==null?"—":Math.round(load)+"%"}</b>
@@ -1709,7 +1885,7 @@ function renderCluster(sv, on, cpu) {
     <strong>集群负载</strong><span>CPU ${cpu==null?"—":cpu.toFixed(1)+"%"}</span>
     </div><div class="resource-dials">${rings}</div>`;
   $("#cluster").innerHTML = html;
-  return rates;
+  return resources;
 }
 function renderTiles(record = true) {
   const sv = visibleServers(), on = sv.filter(s=>s.online), off = sv.length - on.length;
@@ -1772,11 +1948,11 @@ function renderTiles(record = true) {
   $("#nodeStats").innerHTML = `<div>地区<b>${regions.size}</b></div><div>分组<b>${curGroup() ? 1 : GROUPS.length}</b></div>
     <div>在线<b><i>${on.length}</i>/${sv.length}</b></div><span class="node-ratio">在线率<b>${pct}</b></span>
     <span class="node-track"><i style="width:${rate || 0}%"></i></span>`;
-  const rates = renderCluster(sv,on,cpu);
+  const resources = renderCluster(sv,on,cpu);
   const skin = currentSkin();
   if (skin === "classic" || skin === "night") updateAtlas(regions);
   if (skin !== "classic") {
-    const overview = skin === "sand" ? sandGauge(sv,on,cpu,rates) : skin === "sky" ?
+    const overview = skin === "sand" ? sandGauge(sv,on,cpu,resources) : skin === "sky" ?
       `<div class="headline"><h2>${lineIcon("m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5")}节点概览</h2>${regions.size} 个地区</div>
        <div class="sky-stats"><strong style="--online:${rate || 0}%">${pct}</strong>
        <div>在线节点<b>${on.length} <em class="unit">/ ${sv.length}</em></b></div>
@@ -1947,7 +2123,8 @@ function renderCards() {
       }
       updateCardNode(node, template.content.children[i]);
     }
-    if (focused?.parentElement === el && document.activeElement !== focused) focused.focus({preventScroll:true});
+    if (focused && document.activeElement !== focused && (focused.parentElement === el || el.contains?.(focused)))
+      focused.focus({preventScroll:true});
     return;
   }
   el.innerHTML = rows.length ? rows.map(card).join("")
@@ -1955,7 +2132,11 @@ function renderCards() {
     : SERVERS.length ? `<div class="card empty">“${esc(curGroup().name)}”分组里还没有服务器。到“设置”→“分组”里添加。</div>`
     : `<div class="card empty">还没有服务器。打开“设置”，点击“新增服务器”获取安装命令。</div>`;
   el.querySelectorAll(".row").forEach(b => {
-    b.onclick = () => openDetail(+b.dataset.id);
+    b.onclick = e => {
+      const jump = e.target.closest("[data-jump]")?.dataset.jump;
+      if (jump === "targets") return openLatency();
+      openDetail(+b.dataset.id,jump);
+    };
   });
 }
 function renderList(record = false) {
@@ -2146,8 +2327,8 @@ function closeSheet() {
 }
 const panelTop = title => `<div class="panel-top"><h2>${title}</h2><button class="btn" id="closeBtn">关闭</button></div>`;
 
-async function openDetail(id) {
-  CUR = id; TAB = "monitor"; MRANGE = "live"; DRANGE = null;
+async function openDetail(id,tab = "monitor") {
+  CUR = id; TAB = tab; MRANGE = "live"; DRANGE = null;
   openSheet("");
   await renderDetail();
 }
@@ -2158,6 +2339,8 @@ function detailHead(s) {
   return `
     <div class="meta num" style="justify-content:flex-start;gap:14px">
       <span>${ruleText(s)}</span><span>${BILLING[s.billing]}</span>${s.iface ? `<span>网卡 ${esc(s.iface)}</span>` : ""}${s.hostname ? `<span>${esc(s.hostname)}</span>` : ""}
+      ${s.expires_on ? `<span>${esc(s.expires_on)} 到期</span>` : ""}
+      <span>最大带宽 ↓ ${bandwidth(s.peak_rx)} ↑ ${bandwidth(s.peak_tx)}</span>
     </div>
     <div class="stats num" style="margin-top:14px">
       <div class="well"><small>实时下行</small><strong style="color:var(--rx)">${s.online ? fr(s.rate_rx) : "—"}</strong></div>
@@ -2534,6 +2717,7 @@ function serverForm(s = {}) {
       <label>每周期额度（GB，0 为不限）<input name="quota_gb" type="number" min="0" step="any" value="${s.quota_gb != null ? +s.quota_gb : 1000}"></label>
       <label>计费方式<select name="billing">${Object.entries(BILLING).map(([k, v]) => `<option value="${k}" ${s.billing === k ? "selected" : ""}>${v}</option>`).join("")}</select></label>
     </div>
+    <label>服务器到期日（可选，按面板时区计算）<input type="date" name="expires_on" min="2000-01-01" max="2200-12-31" value="${esc(s.expires_on || "")}"></label>
     <label>重置方式<select name="reset_type">
       <option value="monthly" ${t === "monthly" ? "selected" : ""}>每月固定日</option>
       <option value="interval" ${t === "interval" ? "selected" : ""}>每隔 N 天</option>

@@ -137,7 +137,60 @@ function checkMounts() {
   assert.match(run('mirrorCmd(null)'), /--agent-file .*--upgrade/);
   console.log("PASS 本地安装、已发布版本安装命令");
 }
+function checkResourceUsage() {
+  // 只取实际文字，不能仅在 title 或 aria-label 中提供容量。
+  const text = markup => markup.replace(/<[^>]*>/g,"").replace(/\s+/g,"");
+  const resources = (mem, disk, online=true) => {
+    const markup = run(`card({online:${online},cycle:{used:0},sys:{
+      mem_used:${mem},mem_total:2*GiB,disk_used:${disk},disk_total:16*GiB
+    }})`);
+    return text(markup.split('<div class="res">')[1].split('<div class="usage-band">')[0]);
+  };
+  assert.match(resources("1.5*GiB","GiB/2"),/内存75\.0%1\.5\/2GB硬盘3\.1%512MB\/16GB/);
+  assert.match(resources(0,0),/内存0\.0%0B?\/2GB硬盘0\.0%0B?\/16GB/);
+  assert.equal(resources("1.5*GiB","GiB/2",false),resources(null,null));
+  assert.doesNotMatch(resources(null,null),/GB|MB|0%|NaN|Infinity/);
+
+  // 两台在线机器容量不同，另有缺少已用量和离线但保留旧值的节点。
+  ctx.document.documentElement = {dataset:{skin:"classic"}};
+  run(`GROUP=0; GROUPS=[]; SERVERS=[
+    [true,1,2,1,4], [true,5,6,3,12], [true,null,8,null,32], [false,8,8,32,32]
+  ].map(([online,m,mt,d,dt],id)=>({id,online,cycle:{used:0},today:{rx:0,tx:0},
+    sys:{mem_used:m==null?null:m*GiB,mem_total:mt*GiB,disk_used:d==null?null:d*GiB,disk_total:dt*GiB}
+  }))`);
+  for (const [skin,selector] of [["classic","#cluster"],["sand","#skinSummary"]]) {
+    ctx.document.documentElement.dataset.skin = skin;
+    run("renderTiles(false)");
+    const summary = text(element(selector).innerHTML);
+    assert.match(summary,/6\/8GB/);
+    assert.match(summary,/4\/16GB/);
+    assert.match(summary,/75%/);
+    assert.match(summary,/25%/);
+  }
+  ctx.document.documentElement.dataset.skin = "classic";
+  console.log("PASS 首页内存和硬盘同时显示百分比与容量，集群仅汇总在线有效样本");
+}
+function checkNodeCard() {
+  const markup=run(`card({id:7,name:"node",online:true,cycle:{used:GiB},quota_gb:0,reset_type:"monthly",
+    info:{os:"Debian 13",cpu_model:"A & B",cores:4,virt:"kvm",arch:"x86_64"},
+    sys:{load:[0,1.24,2],swap_total:200,swap_used:40,tcp:17,udp:2,procs:101},
+    latency:{count:2,tasks:[
+      {name:"<a>",last:10,last_loss:0,points:[[1,10,0]]},
+      {name:"edge",last:null,last_loss:100,points:[[1,null,100]]}]},
+    rate_history:[[100,30],[210,28]]})`);
+  assert.match(markup,/Debian 13 · KVM · x86_64.*A &amp; B.*CPU · 4 核.*负载 0\.00 \/ 1\.24 \/ 2\.00.*Swap 20%.*月度流量.*1\.00 GB \/ ∞/s);
+  assert.match(markup,/rate-plot.*<svg class="micro".*data-jump="latency".*10 ms.*丢包 50%.*&lt;a&gt;.*超时.*100%.*TCP 17 · UDP 2 · 101 进程.*设置到期日/s);
+  assert.doesNotMatch(markup,/NaN|undefined|<a>|价格/);
+  assert.match(run('probeStrip({latency:{tasks:[]}})'), /data-jump="targets".*未配置探测目标/);
+  assert.match(run('probeStrip({online:true,latency:{tasks:[{name:"A",last:null,last_loss:null}]}})'), /等待探测/);
+  assert.match(run('probeStrip({online:true,latency:{tasks:[{name:"A",error:true}]}})'), /探测失败/);
+  assert.equal(run('expiryText(addDays(todayIso(),14))'),"14 天后到期");
+  assert.equal(run('expiryText(todayIso())'),"今天到期");
+  assert.equal(run('expiryText(addDays(todayIso(),-2))'),"已到期 2 天");
+  console.log("PASS 节点卡片字段、网速、丢包、空探测和到期日");
+}
 async function checkDashboard() {
+  checkNodeCard();
   assert.equal(run("bandwidth(null)"), "—");
   assert.equal(run("bandwidth(0)"), "0 Mbps");
   assert.equal(run("bandwidth(12500000)"), "100 Mbps");
@@ -159,6 +212,7 @@ async function checkDashboard() {
   assert.equal(visible(run('card({online:false,cycle:{used:0},total:{rx:0,tx:null}})')),"实时网速 — — 总流量 0 B —");
   assert.equal(run("usedOf(1.5*GiB,2*GiB)"), "1.5 / 2 GB");
   assert.equal(run("usedOf(GiB/2,2*GiB)"), "512MB / 2GB");
+  checkResourceUsage();
   run(`GROUP=0; GROUPS=[]; SERVERS=[{id:3,name:"<Tokyo>",ip6:"2001:db8::7",online:true,rate_rx:1024,
     today:{rx:200,tx:100},cycle:{used:0,rx:0,tx:0},billing:"sum",quota_gb:0}]`);
   element("#search").value = "tokyo";

@@ -311,6 +311,7 @@ CREATE TABLE IF NOT EXISTS latency_minute(
 
 # 旧版数据库或旧备份缺的字段，启动和还原时自动补上
 SERVER_COLUMNS = {
+    "expires_on": "TEXT NOT NULL DEFAULT ''",
     "last_interval": "INTEGER NOT NULL DEFAULT 0",
     "rate_valid": "INTEGER NOT NULL DEFAULT 0",
     "peak_rx": "REAL",
@@ -1516,6 +1517,53 @@ def today_start(now):
     return local_midnight(datetime.fromtimestamp(now, TZ).date())
 
 
+def attach_card_metrics(conn, servers, now):
+    """首页复用最近的实时采样和已分配的探测结果，不触发新探测。"""
+    by_id = {s["id"]: s for s in servers}
+    for sid, s in by_id.items():
+        s["latency"] = {"count": 0, "tasks": []}
+        s["rate_history"] = history = []
+        if s["online"]:
+            for p in reversed(RECENT.get(sid, ())):
+                if p["ts"] < now - 900 or len(history) == 16:
+                    break
+                if p["ts"] <= now + 1 and p["rx_rate"] is not None and p["tx_rate"] is not None:
+                    history.append([round(p["rx_rate"], 2), round(p["tx_rate"], 2)])
+            history.reverse()
+
+    # 先选各节点排序靠前的三个目标，再按 (server_id, task_id, ts) 主键读取最近 15 分钟。
+    # 左连接保留尚未探测的目标，供首页区分未配置、待测和丢包。
+    rows = conn.execute("""
+        WITH targets AS (
+            SELECT g.server_id, t.id, t.name, t.interval,
+                   COUNT(*) OVER (PARTITION BY g.server_id) AS total,
+                   ROW_NUMBER() OVER (PARTITION BY g.server_id ORDER BY t.sort,t.id) AS pos
+            FROM latency_targets g JOIN latency_tasks t ON t.id=g.task_id
+        )
+        SELECT t.*, m.ts, m.sent, m.lost, m.rtt_sum, m.rtt_n, m.err
+        FROM targets t LEFT JOIN latency_minute m
+          ON m.server_id=t.server_id AND m.task_id=t.id AND m.ts BETWEEN ? AND ?
+        WHERE t.pos<=3 ORDER BY t.server_id,t.pos,m.ts
+    """, (now - 900, now))
+    for row in rows:
+        s = by_id[row["server_id"]]
+        latency = s["latency"]
+        latency["count"] = row["total"]
+        tasks = latency["tasks"]
+        if not tasks or tasks[-1]["id"] != row["id"]:
+            tasks.append({"id": row["id"], "name": row["name"], "last": None,
+                          "last_loss": None, "error": False, "points": []})
+        if row["ts"] is None:
+            continue
+        task = tasks[-1]
+        avg = round(row["rtt_sum"] / row["rtt_n"], 2) if row["rtt_n"] else None
+        loss = round(100 * row["lost"] / row["sent"], 2) if row["sent"] else None
+        task["points"].append([row["ts"], avg, loss])
+        # 时间戳向下取整到分钟，额外留一分钟，过期数据只用于历史曲线。
+        if s["online"] and now - row["ts"] <= 2 * row["interval"] + 60:
+            task.update(last=avg, last_loss=loss, error=bool(row["err"] and not row["sent"]))
+
+
 def _loads(v):
     try:
         return json.loads(v) if v else None
@@ -1542,7 +1590,7 @@ def server_summary(conn, srv, now):
     measured = online and srv["rate_valid"]
     return {
         "id": srv["id"], "name": srv["name"], "note": srv["note"], "notify_offline": bool(srv["notify_offline"]),
-        "quota_gb": srv["quota_gb"], "billing": srv["billing"],
+        "quota_gb": srv["quota_gb"], "billing": srv["billing"], "expires_on": srv["expires_on"],
         "reset_type": srv["reset_type"], "reset_day": srv["reset_day"],
         "interval_days": srv["interval_days"], "anchor": srv["anchor"] or anchor_date(srv).isoformat(),
         "online": online, "last_seen": srv["last_seen"],
@@ -1689,7 +1737,17 @@ VALID_RESET = {"monthly", "interval", "manual"}
 
 
 SERVER_FIELDS = ("name", "note", "quota_gb", "billing", "reset_type", "reset_day", "interval_days", "country", "anchor",
-                 "notify_offline")
+                 "notify_offline", "expires_on")
+
+
+def valid_expiry(value):
+    # 到期日只用于展示，与流量重置时间相互独立。
+    if value == "":
+        return True
+    try:
+        return isinstance(value, str) and len(value) == 10 and _parse_day(value).isoformat() == value
+    except ValueError:
+        return False
 
 
 def clean_server_input(b, partial=False):
@@ -1704,6 +1762,10 @@ def clean_server_input(b, partial=False):
         out["name"] = name
     if "note" in b:
         out["note"] = str(b["note"])[:200]
+    if "expires_on" in b:
+        if not valid_expiry(b["expires_on"]):
+            raise ValueError("到期日期须为 2000–2200 年间的 YYYY-MM-DD，或留空")
+        out["expires_on"] = b["expires_on"]
     if "quota_gb" in b or not partial:
         q = float(b.get("quota_gb") or 0)
         if not 0 <= q <= MAX_QUOTA_GB:          # 也挡掉 NaN / Infinity（会让网页无法解析数据）
@@ -1931,7 +1993,7 @@ def normalize_restored(conn):
                           interval_days=?, anchor=?, sort=?, created_at=?, last_seen=?, rate_rx=?, rate_tx=?, iface=?,
                           hostname=?, metrics=?, sysinfo=?, public_ip=?, country=?, geo_ip=?, geo_country=?,
                           ip4=?, ip6=?, ip4_at=?, ip6_at=?, agent_ver=?, peak_rx=?, peak_tx=?,
-                          last_interval=?, rate_valid=? WHERE id=?""",
+                          last_interval=?, rate_valid=?, expires_on=? WHERE id=?""",
                      (name, txt(r["note"], 200), token, q,
                       r["billing"] if r["billing"] in VALID_BILLING else "sum",
                       r["reset_type"] if r["reset_type"] in VALID_RESET else "monthly",
@@ -1945,7 +2007,7 @@ def normalize_restored(conn):
                       r["agent_ver"] if isinstance(r["agent_ver"], str) and re.fullmatch(r"[0-9a-f]{12}", r["agent_ver"]) else "",
                       _num(r["peak_rx"], hi=2 * MAX_DELTA), _num(r["peak_tx"], hi=2 * MAX_DELTA),
                       _int_in(r["last_interval"], 0, 300, 0), _int_in(r["rate_valid"], 0, 1, 0),
-                      r["id"]))
+                      r["expires_on"] if valid_expiry(r["expires_on"]) else "", r["id"]))
     # 离线通知：开关只能是 0/1；在线状态一律清空，等 Agent 重新上报，避免还原后误报离线/上线
     conn.execute("UPDATE servers SET notify_offline=CASE WHEN notify_offline=0 THEN 0 ELSE 1 END, alive_state=''")
     if get_setting(conn, "offline_notify") not in (None, "0", "1"):
@@ -2688,7 +2750,9 @@ class Handler(BaseHTTPRequestHandler):
             if method == "GET":
                 with txn() as conn:
                     rows = conn.execute("SELECT * FROM servers ORDER BY sort, id").fetchall()
-                    return 200, [server_summary(conn, r, now) for r in rows]
+                    summaries = [server_summary(conn, r, now) for r in rows]
+                    attach_card_metrics(conn, summaries, now)
+                    return 200, summaries
             if method == "POST":
                 f = clean_server_input(b)
                 if "groups" in b and not (isinstance(b["groups"], list) and all(type(i) is int and 0 < i < 2 ** 62 for i in b["groups"])):
@@ -2703,8 +2767,8 @@ class Handler(BaseHTTPRequestHandler):
                         " VALUES(?,?,?,?,?,?,?,?,?,?)",
                         (f["name"], f.get("note", ""), token, f["quota_gb"], f["billing"], f["reset_type"],
                          f["reset_day"], f["interval_days"], f["anchor"], now))
-                    conn.execute("UPDATE servers SET country=?, notify_offline=?, sort=(SELECT COALESCE(MAX(sort),0)+1 FROM servers) WHERE id=?",
-                                 (f.get("country", ""), f.get("notify_offline", 1), cur.lastrowid))
+                    conn.execute("UPDATE servers SET country=?, notify_offline=?, expires_on=?, sort=(SELECT COALESCE(MAX(sort),0)+1 FROM servers) WHERE id=?",
+                                 (f.get("country", ""), f.get("notify_offline", 1), f.get("expires_on", ""), cur.lastrowid))
                     srv = conn.execute("SELECT * FROM servers WHERE id=?", (cur.lastrowid,)).fetchone()
                     ensure_cycle(conn, srv, now)
                     if b.get("groups"):

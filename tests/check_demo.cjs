@@ -10,10 +10,10 @@ function demo() {
     window, document:{addEventListener(){}}, location:{protocol:"file:"},
     URL, Response, setTimeout:fn=>fn(), crypto:require("node:crypto").webcrypto
   });
-  return async (path,method="GET",body={}) => {
+  return async (path,method="GET",body={},status=200) => {
     const r = await window.fetch("/api/"+path,{method,body:JSON.stringify(body)});
     const data = await r.json();
-    assert.equal(r.status,200,JSON.stringify(data).slice(0,120));
+    assert.equal(r.status,status,JSON.stringify(data).slice(0,120));
     return data;
   };
 }
@@ -40,6 +40,27 @@ test("演示版新增节点保留所选分组，修改其他字段不清空分�
   assert.deepEqual(await membership(),[2]);
   await api("servers/"+id,"DELETE");
   assert.deepEqual(await membership(),[]);
+});
+test("演示版列表与详情显示同一到期日，支持保留、修改、校验和清空", async()=>{
+  const api = demo();
+  await api("login","POST",{password:"demo"});
+  const {id} = await api("servers","POST",{name:"sample",expires_on:"2028-02-29"});
+  const path = "servers/"+id;
+  const check = async date => {
+    assert.equal((await api("servers")).find(s=>s.id===id).expires_on,date);
+    assert.equal((await api(path)).expires_on,date);
+  };
+  await check("2028-02-29");
+  await api(path,"PUT",{name:"renewed"});
+  await check("2028-02-29");
+  await api(path,"PUT",{expires_on:"2029-03-01"});
+  for (const expires_on of ["2027-02-29","2026-04-31","20261220","1999-12-31","2201-01-01",null,[]]) {
+    await api(path,"PUT",{name:"invalid",expires_on},400);
+  }
+  await check("2029-03-01");
+  assert.equal((await api(path)).name,"renewed");
+  await api(path,"PUT",{expires_on:""});
+  await check("");
 });
 test("演示版列表和详情均按所有周期累计双向流量，重置保留总量",async()=>{
   const api = demo();
@@ -83,6 +104,26 @@ test("演示版保存单机通知开关，离线和未上报节点没有实时�
   assert.equal(offline.rate_tx,null);
 });
 
+test("演示版首页有网速和延迟曲线，未配置目标或离线时不伪造当前值",async()=>{
+  const api = demo();
+  await api("login","POST",{password:"demo"});
+  const rows = await api("servers");
+  const online = rows.find(s=>s.online && s.latency.count>=2);
+  assert.ok(online);
+  assert.equal(online.rate_history.length,16);
+  assert.ok(online.rate_history.every(p=>p.length===2 && p.every(Number.isFinite)));
+  const task = online.latency.tasks.find(t=>t.points.length);
+  assert.ok(task);
+  const last = task.points.at(-1);
+  assert.equal(last.length,3);
+  assert.deepEqual([task.last,task.last_loss],last.slice(1));
+  const offline = rows.find(s=>!s.online);
+  assert.deepEqual(offline.rate_history,[]);
+  assert.ok(offline.latency.tasks.every(t=>t.last===null && t.last_loss===null));
+  await api("latency/server/"+online.id,"PUT",{tasks:[]});
+  assert.deepEqual((await api("servers")).find(s=>s.id===online.id).latency,{count:0,tasks:[]});
+});
+
 test("演示版新增延迟目标有测量值，未上报节点不生成历史",async()=>{
   const api = demo();
   await api("login","POST",{password:"demo"});
@@ -96,6 +137,11 @@ test("演示版新增延迟目标有测量值，未上报节点不生成历史",
   assert.deepEqual(waiting.points,[]);
   assert.equal(waiting.stats.loss,null);
   assert.equal(waiting.stats.last,null);
+  const pending = (await api("servers")).find(s=>s.id===fresh.id);
+  assert.equal(pending.expires_on,"");
+  assert.equal(pending.latency.count,1);
+  assert.equal(pending.latency.tasks[0].last,null);
+  assert.deepEqual(pending.latency.tasks[0].points,[]);
 });
 
 test("演示版设置校验失败后不改变任何字段",async()=>{

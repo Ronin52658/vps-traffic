@@ -34,8 +34,8 @@
 
   const now0 = nowS(), today = dayStart(now0), first = today - (DAYS - 1) * D;
   const SEEDS = [
-    {name: "HK-NAT-01", country: "HK", ip: "203.0.113.24", sysSpec: {os: "Debian GNU/Linux 12 (bookworm)", kernel: "6.1.0-27-cloud-amd64", arch: "x86_64", cpu_model: "AMD EPYC 7B13", cores: 1, virt: "lxc", mem: 512, disk: 5, cpu: 18, memF: .34, diskF: .41, tcp: 140, procs: 38, up: 41}, note: "", quota_gb: 1000, billing: "sum", reset_type: "monthly", reset_day: 1, avg: 21, boost: [11, 2.7], rxShare: 0.71, iface: "eth0", hostname: "hk-nat-01"},
-    {name: "JP-Tokyo-IIJ", country: "JP", ip: "198.51.100.77", sysSpec: {os: "Debian GNU/Linux 13 (trixie)", kernel: "6.12.38+deb13-cloud-amd64", arch: "x86_64", cpu_model: "Intel(R) Xeon(R) Gold 6148 CPU @ 2.40GHz", cores: 2, virt: "kvm", mem: 2048, disk: 240, mounted: true, cpu: 6, memF: .22, diskF: .58, tcp: 60, procs: 96, up: 87}, quota_gb: 500, billing: "out", reset_type: "monthly", reset_day: 15, avg: 11, rxShare: 0.32, iface: "ens3", hostname: "tyo-iij", manualSplit: 52},
+    {name: "HK-NAT-01", country: "HK", ip: "203.0.113.24", sysSpec: {os: "Debian GNU/Linux 12 (bookworm)", kernel: "6.1.0-27-cloud-amd64", arch: "x86_64", cpu_model: "AMD EPYC 7B13", cores: 1, virt: "lxc", mem: 512, swap: 256, disk: 5, cpu: 18, memF: .34, diskF: .41, tcp: 140, procs: 38, up: 41}, note: "", quota_gb: 1000, billing: "sum", reset_type: "monthly", reset_day: 1, avg: 21, boost: [11, 2.7], rxShare: 0.71, iface: "eth0", hostname: "hk-nat-01"},
+    {name: "JP-Tokyo-IIJ", country: "JP", ip: "198.51.100.77", sysSpec: {os: "Debian GNU/Linux 13 (trixie)", kernel: "6.12.38+deb13-cloud-amd64", arch: "x86_64", cpu_model: "Intel(R) Xeon(R) Gold 6148 CPU @ 2.40GHz", cores: 2, virt: "kvm", mem: 2048, disk: 240, mounted: true, cpu: 6, memF: .22, diskF: .58, tcp: 60, procs: 96, up: 87}, quota_gb: 0, billing: "out", reset_type: "monthly", reset_day: 15, avg: 11, rxShare: 0.32, iface: "ens3", hostname: "tyo-iij", manualSplit: 52},
     {name: "US-LA-CN2GIA", country: "US", ip: "198.51.100.140", sysSpec: {os: "Debian GNU/Linux 12 (bookworm)", kernel: "6.1.0-31-amd64", arch: "x86_64", cpu_model: "Intel(R) Xeon(R) CPU E5-2680 v4 @ 2.40GHz", cores: 2, virt: "kvm", mem: 1024, disk: 20, cpu: 12, memF: .41, diskF: .29, tcp: 210, procs: 84, up: 55}, quota_gb: 2000, billing: "max", reset_type: "monthly", reset_day: 1, avg: 34, rxShare: 0.62, iface: "eth0", hostname: "lax-gia"},
     {name: "SG-Relay", country: "SG", ip: "203.0.113.201", sysSpec: {os: "Debian GNU/Linux 11 (bullseye)", kernel: "5.10.0-33-amd64", arch: "x86_64", cpu_model: "AMD EPYC 7543 32-Core Processor", cores: 1, virt: "openvz", mem: 256, disk: 3, cpu: 4, memF: .48, diskF: .52, tcp: 35, procs: 21, up: 12}, quota_gb: 300, billing: "sum", reset_type: "interval", interval_days: 30, anchorDaysAgo: 77, avg: 6.2, rxShare: 0.5, iface: "venet0", hostname: "sg-relay"},
     {name: "DE-Hetzner-AX", country: "DE", ip: "203.0.113.88", sysSpec: {os: "Debian GNU/Linux 12 (bookworm)", kernel: "6.1.0-28-amd64", arch: "x86_64", cpu_model: "AMD Ryzen 5 3600 6-Core Processor", cores: 12, virt: "none", mem: 65536, disk: 1024, cpu: 23, memF: .37, diskF: .63, tcp: 820, procs: 312, up: 203, swap: 4096}, quota_gb: 20480, billing: "out", reset_type: "monthly", reset_day: 5, avg: 260, rxShare: 0.28, iface: "enp7s0", hostname: "fsn-ax41"},
@@ -44,9 +44,12 @@
 
   let nextId = 1, nextCycle = 1;
   const S = [];
+  const expiryDays = [14, 12, 3, null, 30, -2];
   for (const sd of SEEDS) {
     const s = {id: nextId++, note: "", reset_day: 1, interval_days: 30, ...sd, token: tok(), hourly: new Map(), cycles: [], created_at: first, last_seen: now0, rate_rx: 0, rate_tx: 0};
     s.anchor = iso(sd.anchorDaysAgo ? today - sd.anchorDaysAgo * D : first);
+    const days = expiryDays[s.id - 1];
+    s.expires_on = days == null ? "" : iso(today + days * D);
     if (sd.offlineAgo) s.last_seen = now0 - sd.offlineAgo;
     const stopAt = s.last_seen;
     // 每小时明细
@@ -158,6 +161,9 @@
   for (const s of S) {
     const end = s.last_seen - s.last_seen % 60;
     for (let t = end - 7 * D; t <= end; t += 60) updatePeaks(s, metricAt(s,t));
+    const m = metricAt(s, s.last_seen);
+    s.rate_rx = m.rx_rate; s.rate_tx = m.tx_rate;
+    updatePeaks(s, m);
   }
   function tick() {
     const now = nowS(), dt = now - lastTick;
@@ -179,6 +185,36 @@
   }
   tick();
 
+  // 首页和延迟详情共用同一组分钟样本。中转节点刚启用第一个探测任务。
+  function latencyPoints(s, task, start, end, bucket) {
+    const points = [], base = (task.base ?? 5) + s.id * 3;
+    if (s.id === 4 && task.id === 2) start = Math.max(start, now0 + task.interval);
+    const stop = Math.min(end, s.last_seen);
+    for (let b = Math.ceil(start / bucket) * bucket; b <= stop; b += bucket) {
+      const k = hash(b / 60 + task.id * 7 + s.id, 0);
+      const spike = k > .93 ? base * (1 + k * 2) : 0;
+      const loss = k < .03 ? 20 : s.id === 1 && task.id === 3 ? 5 : 0;
+      const ms = base + hash(b + task.id, 0) * base * .15 + spike;
+      points.push([b, ms, loss, base * .05 + hash(b * 3, 0) * 2, base * 1.2 + spike, 0]);
+    }
+    return points;
+  }
+  function cardMetrics(s, now, online) {
+    const rate_history = [];
+    if (online && s.sysSpec) {
+      for (let i = Math.min(15, Math.floor(900 / IV.interval)); i >= 0; i--) {
+        const m = metricAt(s, s.last_seen - i * IV.interval);
+        rate_history.push([+m.rx_rate.toFixed(2), +m.tx_rate.toFixed(2)]);
+      }
+    }
+    const assigned = LT.filter(t => t.servers.includes(s.id));
+    const tasks = assigned.slice(0,3).map(t => {
+      const points = latencyPoints(s, t, now - 900, now, 60).map(([ts, ms, loss]) => [ts, +ms.toFixed(2), loss]);
+      const last = online && points.length ? points[points.length-1] : null;
+      return {id:t.id, name:t.name, points, last:last?.[1] ?? null, last_loss:last?.[2] ?? null, error:false};
+    });
+    return {rate_history, latency:{count:assigned.length, tasks}};
+  }
   function summary(s, now) {
     const c = curCycle(s, now), t0 = dayStart(now);
     const total = {rx:0, tx:0};
@@ -194,7 +230,7 @@
       id: s.id, name: s.name, note: s.note, quota_gb: s.quota_gb, billing: s.billing, reset_type: s.reset_type,
       reset_day: s.reset_day, interval_days: s.interval_days, anchor: s.anchor, online, last_seen: s.last_seen,
       peak_rx: s.peak_rx ?? null, peak_tx: s.peak_tx ?? null,
-      notify_offline: s.notify_offline !== false,
+      notify_offline: s.notify_offline !== false, expires_on: s.expires_on,
       rate_rx: online ? s.rate_rx : null, rate_tx: online ? s.rate_tx : null, iface: s.iface || "", hostname: s.hostname || "",
       ip: s.ip || "", country: s.countryManual || s.country || "", country_manual: s.countryManual || "", country_auto: s.country || "", sys: sysOf(s, online ? now : s.last_seen),
       info: s.sysSpec ? {os: s.sysSpec.os, kernel: s.sysSpec.kernel, arch: s.sysSpec.arch, cpu_model: s.sysSpec.cpu_model, cores: s.sysSpec.cores, virt: s.sysSpec.virt} : null,
@@ -204,6 +240,13 @@
 
   function clean(b, partial) {
     const o = {};
+    if ("expires_on" in b || !partial) {
+      const date = "expires_on" in b ? b.expires_on : "";
+      if (date !== "" && (typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(date) || date < "2000-01-01" || date > "2200-12-31" ||
+          !Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0,10) !== date))
+        throw new Error("到期日期无效");
+      o.expires_on = date;
+    }
     if ("notify_offline" in b) o.notify_offline = !!b.notify_offline;
     if ("name" in b || !partial) { const n = String(b.name || "").trim().slice(0, 64); if (!n) throw new Error("名称不能为空"); o.name = n; }
     if ("quota_gb" in b || !partial) o.quota_gb = Math.max(0, +b.quota_gb || 0);
@@ -232,9 +275,9 @@ const keepLogin = on => { try { on ? localStorage.setItem(LS_KEY, String(Date.no
     {id: 4, name: "中转", servers: S.filter(s => ["HK","SG"].includes(s.country)).map(s => s.id)}
   ];
   const LT = [
-    {id: 1, name: "1.1.1.1", kind: "icmp", host: "1.1.1.1", port: 0, interval: 60, base: 3},
-    {id: 2, name: "8.8.8.8", kind: "icmp", host: "8.8.8.8", port: 0, interval: 60, base: 2},
-    {id: 3, name: "HK-IX", kind: "tcp", host: "hkix.example.com", port: 443, interval: 60, base: 32},
+    {id: 1, name: "1.1.1.1", kind: "icmp", host: "1.1.1.1", port: 0, interval: 60, base: 3, servers:[1,3,5,6]},
+    {id: 2, name: "8.8.8.8", kind: "icmp", host: "8.8.8.8", port: 0, interval: 60, base: 2, servers:[1,4]},
+    {id: 3, name: "HK-IX", kind: "tcp", host: "hkix.example.com", port: 443, interval: 60, base: 32, servers:[1,5]},
   ];
   const R = (status, obj) => new Response(JSON.stringify(obj), {status, headers: {"Content-Type": "application/json"}});
 
@@ -256,7 +299,6 @@ const keepLogin = on => { try { on ? localStorage.setItem(LS_KEY, String(Date.no
     if (path === "/api/logout") { loggedIn = false; keepLogin(false); return R(200, {ok: true}); }
     if (!loggedIn) return R(401, {error: "未登录"});
     tick();
-    LT.forEach(t => { t.servers = t.servers || S.map(x => x.id); });
     if (path === "/api/range") {
       const [start, days] = parseRange(qs, now), end = start + days * D;
       const servers = S.map(s => { let rx = 0, tx = 0; for (const [ts, v] of s.hourly) if (ts >= start && ts < end) { rx += v[0]; tx += v[1]; }
@@ -322,7 +364,10 @@ const keepLogin = on => { try { on ? localStorage.setItem(LS_KEY, String(Date.no
       return R(200, {start, step, points, cpu});
     }
     if (path === "/api/servers") {
-      if (method === "GET") return R(200, S.map(s => summary(s, now)));
+      if (method === "GET") return R(200, S.map(s => {
+        const row = summary(s, now);
+        return {...row, ...cardMetrics(s, now, row.online)};
+      }));
       const f = clean(body);
       const s = {id: nextId++, note: "", ...f, anchor: f.anchor || iso(now), token: tok(), hourly: new Map(), cycles: [], created_at: now, last_seen: 0, rate_rx: 0, rate_tx: 0, avg: 0, rxShare: 0.5, fresh: true};
       curCycle(s, now); S.push(s);
@@ -394,17 +439,9 @@ const keepLogin = on => { try { on ? localStorage.setItem(LS_KEY, String(Date.no
       let start = now - (spans[r] || H), end = now;
       if (r === "custom") { start = Math.max(+qs.get("start"), now - 30 * D); end = Math.min(+qs.get("end"), now); }
       const bucket = Math.max(60, Math.ceil((end - start) / 300 / 60) * 60);
-      const rnd = n => { const x = Math.sin(n * 12.9898) * 43758.5453; return x - Math.floor(x); };
       const tasks = LT.filter(t => t.servers.includes(s.id)).map(t => {
-        const base = (t.base ?? 5) + s.id * 3, pts = [];
-        const sample = b => {
-          const k = rnd(b / 60 + t.id * 7 + s.id), spike = k > 0.93 ? base * (1 + k * 2) : 0;
-          const loss = k < 0.03 ? 20 : 0;
-          return [b, base + rnd(b + t.id) * base * 0.15 + spike, loss, base * 0.05 + rnd(b * 3) * 2, base * 1.2 + spike, 0];
-        };
-        const stop = Math.min(end, s.last_seen);
-        for (let b = Math.ceil(start / bucket) * bucket; b <= stop; b += bucket) pts.push(sample(b));
-        const latest = pts.length ? sample(Math.floor(stop / 60) * 60) : [null,null,null];
+        const pts = latencyPoints(s, t, start, end, bucket);
+        const latest = latencyPoints(s, t, Math.max(start, Math.min(s.last_seen, end) - 60), end, 60).at(-1) || [null,null,null];
         const mean = i => pts.length ? pts.reduce((a, p) => a + p[i], 0) / pts.length : null;
         return {id: t.id, name: t.name, kind: t.kind, host: t.host, port: t.port, interval: t.interval, points: pts,
                 stats: {last: latest[1], last_loss: latest[2], avg: mean(1), loss: mean(2), jitter: mean(3), error: false}};

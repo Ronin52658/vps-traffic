@@ -169,6 +169,41 @@ class PanelTests(unittest.TestCase):
         keys = ("mem_total","mem_used","swap_total","swap_used","disk_total","disk_used")
         self.assertEqual([after[k] for k in keys], [before[k] for k in keys])
 
+    def test_card_expiry_date(self):
+        """到期日独立于流量重置周期，未填写、部分更新、备份恢复与主动清空。"""
+        api = vt.Handler._server_result
+        path = "/api/servers"
+        self.assertEqual(self.summary(T)["expires_on"], "")
+        status, created = api("POST", path, {}, T, {"name": "new", "expires_on": "2028-02-29"})
+        self.assertEqual(status, 200)
+        node = f"{path}/{created['id']}"
+        listed = {s["id"]: s for s in api("GET", path, {}, T, None)[1]}
+        self.assertEqual(listed[created["id"]]["expires_on"], "2028-02-29")
+        end = listed[created["id"]]["cycle"]["end"]
+        api("PUT", node, {}, T, {"name": "renamed"})
+        self.assertEqual(api("GET", node, {}, T, None)[1]["expires_on"], "2028-02-29")
+        api("PUT", node, {}, T, {"expires_on": "2026-12-15"})
+        backup = vt.export_backup()
+        api("PUT", node, {}, T, {"expires_on": ""})
+        self.assertEqual(api("GET", node, {}, T, None)[1]["expires_on"], "")
+        vt.restore_backup(backup)
+        restored = api("GET", node, {}, T, None)[1]
+        self.assertEqual(restored["expires_on"], "2026-12-15")
+        self.assertEqual(restored["cycle"]["end"], end)
+
+    def test_invalid_expiry_is_atomic(self):
+        """无效日期不能新增节点，也不能连带修改同一请求中的其他字段。"""
+        api = vt.Handler._server_result
+        path = "/api/servers"
+        for value in ("2027-02-29", "2026-04-31", "20261220", "1999-12-31", "2201-01-01", None, []):
+            body = {"name": "invalid", "expires_on": value}
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    api("POST", path, {}, T, body)
+                with self.assertRaises(ValueError):
+                    api("PUT", path + "/1", {}, T, body)
+        self.assertEqual([s["name"] for s in api("GET", path, {}, T, None)[1]], ["sample"])
+
     def test_06_restore_cache(self):
         """还原后实时曲线不应保留备份之后的样本"""
         self.report(T, sys={"cpu":10})
@@ -664,8 +699,11 @@ class PanelTests(unittest.TestCase):
                            [(1,T,6000,600,60),(1,T+60,3000,120,5),(1,T+120,9999999,9999999,0),
                             (2,T,30000,15000,3)])
             vt.migrate(db)
+            self.assertEqual(db.execute("SELECT expires_on FROM servers WHERE id=1").fetchone()[0], "")
+            db.execute("UPDATE servers SET expires_on='2027-01-15' WHERE id=1")
             db.execute("DELETE FROM metrics_minute")
             vt.migrate(db)
+            self.assertEqual(db.execute("SELECT expires_on FROM servers WHERE id=1").fetchone()[0], "2027-01-15")
             peaks = [tuple(r) for r in db.execute("SELECT peak_rx,peak_tx FROM servers ORDER BY id")]
             self.assertEqual(peaks, [(600,420),(10000,5000),(None,None)])
 
@@ -927,6 +965,42 @@ class PanelTests(unittest.TestCase):
             for tid in range(1,count+1):
                 db.execute("INSERT INTO latency_tasks(name,host) VALUES(?,?)", (str(tid),f"t{tid}.invalid"))
                 vt.set_task_servers(db,tid,[1])
+
+    def test_card_latency_summary(self):
+        """区分无目标、等待、部分丢包、全丢包、探测错误及数据陈旧。"""
+        def read(now):
+            status, rows = vt.Handler._server_result("GET", "/api/servers", {}, now, None)
+            self.assertEqual(status, 200)
+            return rows[0]["latency"]
+
+        self.assertEqual(read(T), {"count": 0, "tasks": []})
+        self.add_targets(4)
+        with vt.txn() as db:
+            db.execute("UPDATE latency_tasks SET sort=9 WHERE id=1")
+        self.report(T)
+        pending = read(T)
+        self.assertEqual(pending["count"], 4)
+        self.assertEqual([t["id"] for t in pending["tasks"]], [2, 3, 4])
+        self.assertTrue(all(not t["points"] and t["last"] is None for t in pending["tasks"]))
+        self.report(T+5, lat=[[2,5,5,10,1,12]])
+        self.report(T+65, lat=[[2,5,4,20,1,25], [3,5,0,0,0,0], [4,0,-1,0,0,0]])
+        ok, timeout, error = read(T+65)["tasks"]
+        self.assertEqual((ok["last"], ok["last_loss"], ok["error"]), (20, 20, False))
+        self.assertEqual([list(p) for p in ok["points"]], [[T,10,0], [T+60,20,20]])
+        self.assertEqual((timeout["last"], timeout["last_loss"], timeout["error"]), (None, 100, False))
+        self.assertEqual((error["last"], error["last_loss"], error["error"]), (None, None, True))
+        self.report(T+360)
+        for target in read(T+360)["tasks"]:
+            self.assertEqual((target["last"], target["last_loss"], target["error"]), (None, None, False))
+
+    def test_card_rate_history(self):
+        """首页仅返回最近 16 次采样，下行在前、上行在后，离线时不冒充实时曲线。"""
+        for i in range(20):
+            self.report(T+3*i, rx=3*i, tx=6*i, sys={"cpu": 10})
+        def history(now):
+            return vt.Handler._server_result("GET", "/api/servers", {}, now, None)[1][0]["rate_history"]
+        self.assertEqual([list(p) for p in history(T+60)], [[i,2*i] for i in range(4,20)])
+        self.assertEqual(history(T+3600), [])
 
     def test_stamped_latency_out_of_order_and_retry(self):
         self.add_targets(2)
