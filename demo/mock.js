@@ -219,7 +219,7 @@ const LS_KEY = "vt-demo-login";
 let loggedIn = false;
   // 演示站记住上一次的主题选择
   let theme0 = "dark"; try { theme0 = localStorage.getItem("vt-theme") || "dark"; } catch (e) {}
-  const IV = {interval: 3, idle_interval: 60, site_name: "VPS 流量", theme: theme0, offline_notify: true, offline_after: 180};
+  const IV = {interval: 3, idle_interval: 3, site_name: "VPS 流量", theme: theme0, offline_notify: true, offline_after: 180};
   const offlineAfter = () => Math.max(IV.offline_after, Math.max(IV.interval, IV.idle_interval) * 2 + 30);
 try { loggedIn = Number(localStorage.getItem(LS_KEY) || 0) > Date.now(); } catch (e) {}
 const keepLogin = on => { try { on ? localStorage.setItem(LS_KEY, String(Date.now() + 30 * 86400000)) : localStorage.removeItem(LS_KEY); } catch (e) {} };

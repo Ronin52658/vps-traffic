@@ -262,12 +262,13 @@ em.unit{font:500 13px/1.3 "Segoe UI",sans-serif;color:var(--muted);margin-left:5
 .toolbar .grp-bar button:not(.on):hover{background:var(--hover);color:var(--ink)}
 .toolbar .grp-bar button.on{background:var(--accent);color:var(--button)}
 #groupBar[hidden]{display:none}
-.tools{margin-left:auto;display:flex;gap:10px;align-items:center}
+.tools{margin-left:auto;display:flex;gap:10px;align-items:center;flex:none}
 .search{position:relative;display:flex;align-items:center}
 .search input{width:202px;font-size:13px;background:var(--surface);padding:7px 9px 7px 35px;height:36px}
 .search .icon{position:absolute;left:11px}
 .search input::placeholder{color:var(--muted)}
 .list{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+.list.ranked{overflow-anchor:none}
 .list .empty{grid-column:1/-1}
 .row{display:flex;flex-direction:column;text-align:left;padding:18px 20px 14px;width:100%;gap:15px;transition:border-color .15s}
 .row:hover{border-color:color-mix(in srgb,var(--rx) 58%,var(--line))}
@@ -375,6 +376,9 @@ svg.line{width:100%;height:auto;display:block;touch-action:pan-y}
 .seg button.on,.chip.on,.lat-tools .btn.on{background:var(--hover);color:var(--rx);font-weight:600}
 #period,.layout{flex:none}
 #period button{padding:4px 10px;font-size:12px}
+.metric-sort button{position:relative;min-width:72px;padding:5px 14px}
+.metric-sort button.on::after{content:"↓";position:absolute;margin-left:2px}
+.metric-sort button:focus-visible{outline-offset:-2px}
 .layout button{padding:6px 10px;display:grid;place-items:center}
 .layout button.on{color:var(--ink)}
 .tabs{margin:20px 0}
@@ -585,6 +589,8 @@ html[data-mode="light"] tbody tr:nth-child(even){background:#f3f6fa}
   .res{--resource-gap:11px}
 }
 @media(max-width:540px){
+  .tools{flex-wrap:wrap}
+  .metric-sort{flex-basis:100%}
   .header-tools .btn{font-size:12px}
   .header-tools .icon{margin-right:5px;width:15px;height:15px}
   .headline h2{font-size:14px;gap:6px}
@@ -698,6 +704,11 @@ html[data-mode="light"] tbody tr:nth-child(even){background:#f3f6fa}
   <div class="toolbar">
     <div class="grp-bar seg" id="groupBar" role="group" aria-label="服务器分组" hidden></div>
     <div class="tools">
+      <div class="seg metric-sort" id="metricSort" role="group" aria-label="服务器降序排列，再次点击恢复自定义排序">
+        <button data-sort="traffic" aria-pressed="false" title="按本周期计费流量从高到低排列，再次点击恢复自定义排序">按流量</button>
+        <button data-sort="bandwidth" aria-pressed="false" title="按实时上下行速率之和从高到低排列，再次点击恢复自定义排序">按带宽</button>
+        <button data-sort="load" aria-pressed="false" title="按 1 分钟系统负载从高到低排列，再次点击恢复自定义排序">按负载</button>
+      </div>
       <label class="search"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg><input type="search" id="search" aria-label="搜索服务器名称或 IP" placeholder="搜索名称或 IP"></label>
       <div class="seg layout" id="layout" role="group" aria-label="服务器视图">
         <button data-layout="grid" class="on" aria-label="卡片视图" title="卡片视图" aria-pressed="true"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></svg></button>
@@ -936,7 +947,7 @@ const LS_KEY = "vt-demo-login";
 let loggedIn = false;
   // 演示站记住上一次的主题选择
   let theme0 = "dark"; try { theme0 = localStorage.getItem("vt-theme") || "dark"; } catch (e) {}
-  const IV = {interval: 3, idle_interval: 60, site_name: "VPS 流量", theme: theme0, offline_notify: true, offline_after: 180};
+  const IV = {interval: 3, idle_interval: 3, site_name: "VPS 流量", theme: theme0, offline_notify: true, offline_after: 180};
   const offlineAfter = () => Math.max(IV.offline_after, Math.max(IV.interval, IV.idle_interval) * 2 + 30);
 try { loggedIn = Number(localStorage.getItem(LS_KEY) || 0) > Date.now(); } catch (e) {}
 const keepLogin = on => { try { on ? localStorage.setItem(LS_KEY, String(Date.now() + 30 * 86400000)) : localStorage.removeItem(LS_KEY); } catch (e) {} };
@@ -1849,17 +1860,51 @@ function updateCardNode(node, next) {
   }
 }
 
+// 首页临时排序只改变显示顺序，保留设置中的自定义顺序作为并列时的次序。
+let metricSort = "";
+function setMetricSort(key) {
+  metricSort = key;
+  selectOption("#metricSort","sort",key);
+  $("#list").classList.toggle("ranked", !!key);
+}
+function toggleMetricSort(key) {
+  setMetricSort(metricSort === key ? "" : key);
+  renderCards();
+}
+function sortedServers(rows) {
+  if (!metricSort) return rows;
+  const valid = n => Number.isFinite(n) && n >= 0;
+  const score = s => {
+    if (metricSort === "traffic") return valid(s.cycle?.used) ? s.cycle.used : -1;
+    if (!s.online) return -1;
+    if (metricSort === "bandwidth") {
+      return valid(s.rate_rx) && valid(s.rate_tx) ? s.rate_rx + s.rate_tx : -1;
+    }
+    const load = s.sys?.load?.[0];
+    return valid(load) ? load : -1;
+  };
+  return [...rows].sort((a,b) => score(b) - score(a));
+}
+
 function renderCards() {
   const el = $("#list"), sv = visibleServers(), q = $("#search").value.trim().toLowerCase();
-  const rows = q ? sv.filter(s=>[s.name,s.ip,s.ip4,s.ip6,s.hostname].some(v=>v?.toLowerCase().includes(q))) : sv;
-  // 同一批服务器定时刷新时不清空列表，也不调用 focus() 干预手机惯性滚动。
-  if (rows.length && el.children?.length === rows.length &&
-      rows.every((s,i) => el.children[i].dataset.id === String(s.id))) {
+  const rows = sortedServers(q ? sv.filter(s=>[s.name,s.ip,s.ip4,s.ip6,s.hostname].some(v=>v?.toLowerCase().includes(q))) : sv);
+  // 同一批服务器更新时复用原按钮，排名变化时只移动位置有变化的卡片。
+  const cards = rows.length && el.children?.length === rows.length
+    ? new Map(Array.from(el.children, node => [node.dataset.id, node])) : null;
+  if (cards && rows.every(s => cards.has(String(s.id)))) {
+    const focused = document.activeElement;
     const template = document.createElement("template");
     template.innerHTML = rows.map(card).join("");
     for (let i = 0; i < rows.length; i++) {
-      updateCardNode(el.children[i], template.content.children[i]);
+      const node = cards.get(String(rows[i].id));
+      if (node !== el.children[i]) {
+        if (el.moveBefore) el.moveBefore(node, el.children[i]);
+        else el.insertBefore(node, el.children[i]);
+      }
+      updateCardNode(node, template.content.children[i]);
     }
+    if (focused?.parentElement === el && document.activeElement !== focused) focused.focus({preventScroll:true});
     return;
   }
   el.innerHTML = rows.length ? rows.map(card).join("")
@@ -1907,7 +1952,8 @@ async function waitForListIdle() {
 }
 // 只包裹同步的被动刷新。请求返回后才取坐标，不把用户拉回发请求时的位置。
 function keepVisibleServer(update) {
-  if (!mobileList() || window.scrollY <= 0) return update();
+  // 实时排名变化时保持滚动位置，避免页面跟随某台服务器跳到新名次。
+  if (metricSort || !mobileList() || window.scrollY <= 0) return update();
   const list = $("#list");
   if (list.getBoundingClientRect().top > 0) return update();
   const line = window.innerHeight / 3;
@@ -3340,11 +3386,11 @@ function openSettings() {
     </div>
     <div class="card">
       <h3>刷新间隔</h3>
-      <p class="hint" style="margin-bottom:12px">有人打开面板时，Agent 按“实时间隔”上报，页面也按这个间隔刷新；没人看时自动放慢到“空闲间隔”，省流量。保存后 Agent 在下一次上报时自动跟随，新增服务器的安装命令也会带上实时间隔。</p>
+      <p class="hint" style="margin-bottom:12px">默认全天每 3 秒上报一次。页面在前台时按实时间隔刷新。想节省流量，可以调大空闲间隔，没人查看时降低上报频率。保存后，Agent 在下一次上报时收到新设置。</p>
       <form id="ivForm">
         <div class="grid2">
           <label>实时间隔（秒）<input type="number" name="interval" min="1" max="300" step="1" value="${META.interval || 3}" required></label>
-          <label>空闲间隔（秒）<input type="number" name="idle_interval" min="1" max="300" step="1" value="${META.idle_interval || 60}" required></label>
+          <label>空闲间隔（秒）<input type="number" name="idle_interval" min="1" max="300" step="1" value="${META.idle_interval || 3}" required></label>
         </div>
         <p class="hint num" id="ivHint"></p>
         <p class="err" id="ivErr"></p>
@@ -3449,8 +3495,9 @@ function openSettings() {
   const ivf = $("#ivForm");
   const ivHint = () => {
     const a = +ivf.interval.value, b = +ivf.idle_interval.value;
-    if (a >= 1 && b >= 1) $("#ivHint").textContent =
-      `每台 VPS 的上报流量：一直开着面板约 ${perMonth(a)} MB/月，一直没人看约 ${perMonth(Math.max(a, b))} MB/月，实际在两者之间。`;
+    $("#ivHint").textContent = a < 1 || b < 1 ? "" : b <= a
+      ? `全天每 ${a} 秒上报一次，每台 VPS 每月约用 ${perMonth(a)} MB 流量。`
+      : `每台 VPS 每月的上报流量约为 ${perMonth(b)} MB（一直空闲）至 ${perMonth(a)} MB（一直有人查看）。`;
   };
   ivHint(); ivf.interval.oninput = ivHint; ivf.idle_interval.oninput = ivHint;
   bindSettings("#ivForm", "#ivErr", f => ({interval: +f.interval.value, idle_interval: +f.idle_interval.value}), (r, current) => {
@@ -3515,6 +3562,7 @@ fetch("/api/site").then(r => r.json()).then(j => {
 function showLogin() {
   ++refreshSeq;
   ++trendSeq; trendKey = ""; overviewKey = ""; trendData = null; recentStatus = []; atlasKey = "";
+  setMetricSort("");
   $("#search").value = "";
   $("#plot").textContent = "";
   if (cancelOrderDrag) cancelOrderDrag();
@@ -3572,6 +3620,7 @@ $("#bandTile").onclick = () => {
   if (!panel.hidden) loadTrend();
 };
 $("#search").oninput = renderCards;
+$("#metricSort").querySelectorAll("button").forEach(b=>b.onclick = () => toggleMetricSort(b.dataset.sort));
 $("#period").querySelectorAll("button").forEach(b=>b.onclick = () => {
   trendHours = +b.dataset.hours;
   selectOption("#period","hours",trendHours);

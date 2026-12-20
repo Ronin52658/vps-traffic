@@ -184,12 +184,19 @@ test("不完整的内存与磁盘采样不会拉低集群使用率",()=>{
 test("网页刷新按设置计时，最快 1 秒，后台暂停",async()=>{
   const {run} = setup();
   run(main.slice(main.indexOf("function startLive()"),main.indexOf('document.addEventListener("visibilitychange"')));
+  assert.equal(run("delete META.interval;startLive();timer"),3000);
   for (const n of [1,3,120,300]) assert.equal(run("META.interval="+n+";startLive();timer"),n*1000);
   run("let ticking=false, calls=0; refresh=async()=>{calls++}; loadGroups=async()=>{}");
   await run("document.hidden=true; liveTick()");
   assert.equal(run("calls"),0);
   await run("document.hidden=false; liveTick()");
   assert.equal(run("calls"),1);
+  const slow = run("let finish; refresh=()=>new Promise(resolve=>{calls++;finish=resolve});liveTick()");
+  await run("liveTick()");
+  assert.equal(run("calls"),2);
+  run("finish()");
+  await slow;
+  assert.equal(run("ticking"),false);
 });
 
 const latency = (seconds,ms) => ({

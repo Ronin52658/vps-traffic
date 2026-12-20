@@ -100,7 +100,8 @@ MAX_FAIL_ENTRIES = 10000        # 登录失败记录上限，防止内存无限�
 CSRF_HEADER = "X-VT-Request"    # 网页发出的改动请求必须带这个头，跨源页面无法伪造
 # 还原备份时，这些设置沿用当前面板的值，不从备份里读（备份可能被人改过）
 SECURITY_SETTINGS = ("secret", "password_hash", "revoked_sessions", "login_ips")
-RESTORABLE_SETTINGS = ("interval", "idle_interval", "site_name", "theme", "offline_notify", "offline_after")
+RESTORABLE_SETTINGS = ("interval", "idle_interval", "interval_defaults_v2",
+                       "site_name", "theme", "offline_notify", "offline_after")
 
 
 def _parse_proxies(v):
@@ -152,7 +153,8 @@ def _load_agent_pin():
 
 AGENT_PIN = _load_agent_pin()
 DEFAULT_INTERVAL = 3            # 有人在看面板时的上报/刷新间隔（秒）
-DEFAULT_IDLE = 60               # 没人看面板时的上报间隔（秒），省流量
+DEFAULT_IDLE = DEFAULT_INTERVAL # 默认全天按实时间隔上报，仍可单独设置空闲间隔
+LEGACY_DEFAULT_IDLE = 60        # 升级前已下发的空闲间隔（秒）
 VIEW_ACTIVE_SEC = 90            # 页面活跃窗口下限，长轮询间隔另留 30 秒余量
 REPORT_INTERVAL = DEFAULT_INTERVAL
 IDLE_INTERVAL = DEFAULT_IDLE
@@ -339,11 +341,19 @@ def migrate(conn):
         conn.execute("ALTER TABLE latency_minute ADD COLUMN seen_seconds INTEGER NOT NULL DEFAULT 0")
     if "legacy_lat" not in {r[1] for r in conn.execute("PRAGMA table_info(report_cursor)")}:
         conn.execute("ALTER TABLE report_cursor ADD COLUMN legacy_lat TEXT NOT NULL DEFAULT ''")
+    live = _clamp(get_setting(conn, "interval"), DEFAULT_INTERVAL)
+    idle = get_setting(conn, "idle_interval")
     if "last_interval" not in have:
         # 升级前没有记录单机指令，沿用升级时的最长间隔直到下次上报。
-        prior = max(_clamp(get_setting(conn, "interval"), DEFAULT_INTERVAL),
-                    _clamp(get_setting(conn, "idle_interval"), DEFAULT_IDLE))
+        prior = max(live, _clamp(idle, LEGACY_DEFAULT_IDLE))
         conn.execute("UPDATE servers SET last_interval=? WHERE last_seen>0", (prior,))
+    if get_setting(conn, "interval_defaults_v2") != "1":
+        # 旧版保存其他设置时也会写入默认的 3/60。仅迁移一次，之后允许手动改回。
+        if live == DEFAULT_INTERVAL and _clamp(idle, LEGACY_DEFAULT_IDLE) == LEGACY_DEFAULT_IDLE:
+            conn.execute("DELETE FROM settings WHERE k='idle_interval'")
+        elif live != DEFAULT_INTERVAL and idle is None:
+            set_setting(conn, "idle_interval", str(LEGACY_DEFAULT_IDLE))
+        set_setting(conn, "interval_defaults_v2", "1")
     if "rate_valid" not in have:
         conn.execute("UPDATE servers SET rate_valid=1 WHERE rate_rx>0 OR rate_tx>0")
     if not {"peak_rx", "peak_tx"} <= have:

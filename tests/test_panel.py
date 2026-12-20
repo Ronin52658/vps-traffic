@@ -379,7 +379,7 @@ class PanelTests(unittest.TestCase):
                        offline_notify=False, offline_after=3601)
         with self.assertRaisesRegex(ValueError, "离线"):
             vt.Handler.api(Local(),"POST","/api/settings",{})
-        self.assertEqual((vt.REPORT_INTERVAL, vt.IDLE_INTERVAL, vt.OFFLINE_NOTIFY), (3,60,True))
+        self.assertEqual((vt.REPORT_INTERVAL, vt.IDLE_INTERVAL, vt.OFFLINE_NOTIFY), (3,3,True))
         with vt.txn() as db:
             self.assertTrue(all(vt.get_setting(db,key) is None for key in changes))
         changes["offline_after"] = 240
@@ -619,9 +619,43 @@ class PanelTests(unittest.TestCase):
         """默认设置下前台、空闲间隔与离线时间"""
         vt.LAST_VIEW = T
         self.assertEqual(self.report(T)["interval"], 3)
-        self.assertEqual(self.report(T+91)["interval"], 60)
+        self.assertEqual(self.report(T+91)["interval"], 3)
         self.assertTrue(self.summary(T+151)["online"])
         self.assertFalse(self.summary(T+272)["online"])
+
+    def test_interval_defaults_upgrade(self):
+        """旧默认值迁移一次，自定义组合和新版本主动设置的 3/60 在重启、还原后仍有效。"""
+        for live, idle, expected in ((3,60,3), (5,60,60), (5,None,60), (3,120,120)):
+            with self.subTest(live=live, idle=idle):
+                with vt.txn() as db:
+                    db.execute("DELETE FROM settings WHERE k IN ('interval_defaults_v2','idle_interval')")
+                    vt.set_setting(db, "interval", str(live))
+                    if idle is not None:
+                        vt.set_setting(db, "idle_interval", str(idle))
+                legacy = vt.export_backup()
+                vt.init_db()
+                self.assertEqual((vt.REPORT_INTERVAL, vt.IDLE_INTERVAL), (live, expected))
+                vt.restore_backup(legacy)
+                self.assertEqual((vt.REPORT_INTERVAL, vt.IDLE_INTERVAL), (live, expected))
+        vt.set_intervals(3, 60)
+        vt.restore_backup(vt.export_backup())
+        vt.init_db()
+        self.assertEqual((vt.REPORT_INTERVAL, vt.IDLE_INTERVAL), (3,60))
+
+    def test_legacy_idle_grace_period(self):
+        """无单机指令记录的旧节点在首次新上报前仍按原 60 秒间隔判定离线。"""
+        with vt.txn() as db:
+            db.execute("DROP TABLE servers")
+            db.executescript(vt.SCHEMA)
+            db.execute("DELETE FROM settings WHERE k='interval_defaults_v2'")
+            vt.set_setting(db, "offline_after", "60")
+            db.execute("INSERT INTO servers(name,token,created_at,last_seen) VALUES(?,?,?,?)",
+                       ("sample", self.token, T-100, T))
+        vt.init_db()
+        self.assertEqual((vt.REPORT_INTERVAL, vt.IDLE_INTERVAL), (3,3))
+        self.assertTrue(self.summary(T+100)["online"])
+        self.assertEqual(self.report(T+100)["interval"], 3)
+        self.assertFalse(self.summary(T+161)["online"])
 
     def test_14_groups_and_restore(self):
         """正常还原应恢复分组和周期流量"""

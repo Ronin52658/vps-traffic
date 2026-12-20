@@ -17,6 +17,17 @@ function demo() {
     return data;
   };
 }
+test("演示版全天默认每 3 秒上报，可单独调慢空闲上报", async()=>{
+  const api = demo();
+  await api("login","POST",{password:"demo"});
+  const intervals = async () => {
+    const {interval,idle_interval} = await api("meta");
+    return [interval,idle_interval];
+  };
+  assert.deepEqual(await intervals(),[3,3]);
+  await api("settings","POST",{idle_interval:60});
+  assert.deepEqual(await intervals(),[3,60]);
+});
 test("演示版新增节点保留所选分组，修改其他字段不清空分组，删除后移出分组", async()=>{
   const api = demo();
   await api("login","POST",{password:"demo"});
