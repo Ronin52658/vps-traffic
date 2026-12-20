@@ -3,7 +3,7 @@
 set -eu
 export LC_ALL=C
 tmp=$(mktemp -d)
-trap 'rm -f "$tmp/functions" "$tmp/1796054400.7"; rmdir "$tmp"' EXIT
+trap 'rm -f "$tmp/functions" "$tmp/1796054400.7" "$tmp/probes" "$tmp/runs"; rmdir "$tmp"' EXIT
 sed -n '/^probe_icmp() {/,/^}/p; /^lat_json() {/,/^}/p' agent.sh > "$tmp/functions"
 . "$tmp/functions"
 TMO=""
@@ -28,4 +28,30 @@ echo '[7,5,5,18.000,20.000,30.000]' > "$LAT_DIR/$lat_files"
 first=$(lat_json)
 [ "$first" = ',"lat":[[7,5,5,18.000,20.000,30.000,1796054400]]' ]
 [ "$(lat_json)" = "$first" ]
+
+# 启动后系统校时回拨一小时，应立即恢复探测并按新基准计时。
+sed -n '/^prober() {/,/^}/p' agent.sh > "$tmp/functions"
+PROBES="$tmp/probes"
+echo '7,icmp,sample.invalid,0,60;8,tcp,sample.invalid,443,30' > "$PROBES"
+(
+  . "$tmp/functions"
+  clock=7200
+  date() { echo "$clock"; }
+  run_probe() { echo "$clock $1" >> "$tmp/runs"; }
+  sleep() {
+    wait
+    case "$clock" in
+      7200) clock=3600 ;;
+      3600) clock=3629 ;;
+      3629) clock=3630 ;;
+      *) exit 0 ;;
+    esac
+  }
+  prober
+)
+[ "$(sort "$tmp/runs")" = "3600 7
+3600 8
+3630 8
+7200 7
+7200 8" ]
 echo "PASS latency"

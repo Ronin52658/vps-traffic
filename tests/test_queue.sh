@@ -69,6 +69,13 @@ queue_sample
 [ "$(sed -n '130p' "$STATE")" = '129 128 128 9 0' ]
 [ "$(sed -n '131p' "$STATE")" = '130 128 130 4 2' ]
 [ "$(sed -n '132p' "$STATE")" = '131 130 131 1 100000000000000001' ]
+# 跨小时的样本不能并入后续两条，否则前一小时从 500 字节变为约 251 字节。
+seq=131
+{ state_header; awk 'BEGIN{for(i=1;i<=128;i++) print i,i-1,i,1,1}'; echo '129 3599 3601 1000 0'; echo '130 3601 3602 2 1'; echo '131 3602 3603 3 2'; } > "$STATE"
+sample_start=3603 sample_at=3604 d_rx=1 d_tx=1
+queue_sample
+[ "$(sed -n '130p' "$STATE")" = '129 3599 3601 1000 0' ]
+[ "$(sed -n '131p' "$STATE")" = '131 3601 3603 5 3' ]
 echo "PASS queue"
 
 # 临时失去自动路由，不应重置网卡的最后一次有效计数。
@@ -140,3 +147,18 @@ done
 check_info 2 300
 [ "$(grep -c '"os":"sample"' "$STATE")" = 2 ]
 echo "PASS info retry"
+
+# 不带 curl 的机器由 Agent 按正常间隔重试，单次 wget 不能耗尽默认的 20 次尝试。
+sed -n '/^post() {/,/^}/p; /^post_ip() {/,/^}/p' agent.sh > "$tmp/functions"
+(
+  . "$tmp/functions"
+  command() { return 1; }
+  wget() { echo "$*" >> "$STATE"; }
+  SERVER=https://sample.invalid
+  : > "$STATE"
+  post '{}'
+  post_ip 4
+  post_ip 6
+  [ "$(grep -c ' -t 1 ' "$STATE")" = 3 ]
+)
+echo "PASS wget attempts"

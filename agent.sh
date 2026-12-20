@@ -59,7 +59,8 @@ post() {
       curl -fsS -m 15 -K - -X POST -H "Content-Type: application/json" \
         -d "$1" "$SERVER/api/report" 2>/dev/null
   else
-    wget -q -T 15 -O - --header="Content-Type: application/json" \
+    # 超时由采样循环重试，避免 wget 默认连续尝试 20 次而长时间阻塞采样。
+    wget -q -T 15 -t 1 -O - --header="Content-Type: application/json" \
       --post-data="$1" "$SERVER/api/report" 2>/dev/null
   fi
 }
@@ -73,7 +74,7 @@ post_ip() {
       curl "-$1" -fsS -m 10 -K - -X POST -H "Content-Type: application/json" \
         -d '{"ip_only":1}' "$SERVER/api/report" >/dev/null 2>&1
   else
-    wget "-$1" -q -T 10 -O /dev/null --header="Content-Type: application/json" \
+    wget "-$1" -q -T 10 -t 1 -O /dev/null --header="Content-Type: application/json" \
       --post-data='{"ip_only":1}' "$SERVER/api/report" >/dev/null 2>&1
   fi
 }
@@ -295,7 +296,8 @@ prober() {
         eval "last=\${last_$id:-0}"
         # 上一次还没测完（例如 DNS 卡住）就不再叠加；标记超过 2 分钟视为残留
         if [ -f "$LAT_DIR/.run.$id" ] && [ -z "$(find "$LAT_DIR/.run.$id" -mmin +2 2>/dev/null)" ]; then continue; fi
-        if [ $((now - last)) -ge "$iv" ]; then
+        # 系统校时回拨时重新计时，避免一直等到恢复到原来的时间。
+        if [ "$now" -lt "$last" ] || [ $((now - last)) -ge "$iv" ]; then
           eval "last_$id=$now"
           run_probe "$id" "$kind" "$host" "$port" &
         fi
@@ -352,7 +354,8 @@ queue_sample() {
         function flush() {if (n) printf "%s %s %s %.0f %.0f\n", n,a,b,r,t}
         # 超限样本原样保留，避免 awk 对大整数取整；轮到队首时再由 shell 拆分。
         $4>54975581388800 || $5>54975581388800 {flush(); n=0; print; next}
-        {if (n && b>a && $3>$2 && $3-a<=3600 && int($3/60)==int(b/60) && $2==b && r+$4<54975581388800 && t+$5<54975581388800) {
+        # 完整区间 [a, $3) 必须在同一分钟内，不能把跨小时或午夜的样本混入下一分钟。
+        {if (n && b>a && $3>$2 && int(a/60)==int(($3-1)/60) && $2==b && r+$4<54975581388800 && t+$5<54975581388800) {
            b=$3; r+=$4; t+=$5; n=$1
          } else {flush(); n=$1; a=$2; b=$3; r=$4; t=$5}}
         END {flush()}' "$STATE" || return 1
