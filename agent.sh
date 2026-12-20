@@ -470,7 +470,22 @@ MOUNT_CACHE="$STATE_DIR/mounts"
 : > "$MOUNT_CACHE"
 mount_loop &
 
+# 以本轮开始时间为准，扣除采集和成功上报的耗时。超时不追赶，失败仍等待完整间隔。
+wait_interval() {
+  if [ -n "$1" ] && [ -n "$2" ]; then
+    remaining=$(awk -v start="$1" -v end="$2" -v period="$INTERVAL" 'BEGIN {
+      elapsed = end - start
+      if (elapsed > 0 && elapsed < period) printf "%.2f", period - elapsed
+    }')
+    # 部分精简系统的 sleep 只接受整数。
+    if [ -n "$remaining" ] && sleep "$remaining" 2>/dev/null; then return; fi
+  fi
+  sleep "$INTERVAL"
+}
+
 while :; do
+  read -r loop_start _ < /proc/uptime || loop_start=""
+  loop_end=""
   if [ "$IFACE" = "auto" ]; then ifc=$(detect_iface); else ifc=$IFACE; fi
   if sample_network; then
     queue_sample || { echo "无法保存待上报流量" >&2; exit 1; }
@@ -504,11 +519,12 @@ EOF
       # 跟随面板“设置”里的刷新间隔（只接受 1–300 秒）
       n=$(printf '%s' "$resp" | sed -n 's/.*"interval": *\([0-9][0-9]*\).*/\1/p')
       if [ -n "$n" ] && [ "$n" -ge 1 ] && [ "$n" -le 300 ]; then INTERVAL=$n; fi
+      read -r loop_end _ < /proc/uptime || loop_end=""
     elif [ -n "$send_info" ]; then
       info_fails=$((info_fails+1))
     fi
   else
     echo "找不到网卡 '$ifc'，请在 $CONF 设置 IFACE" >&2
   fi
-  sleep "$INTERVAL"
+  wait_interval "$loop_start" "$loop_end"
 done

@@ -3,7 +3,7 @@
 set -e
 tmp=$(mktemp -d)
 STATE="$tmp/state"
-trap 'rm -f "$STATE" "$STATE.tmp" "$tmp/functions"; rmdir "$tmp"' EXIT
+trap 'rm -f "$STATE" "$STATE.tmp" "$tmp/functions" "$tmp/uptime"; rmdir "$tmp"' EXIT
 sed -n '/^state_header() {/,/^HOST=/ { /^HOST=/!p; }' agent.sh > "$tmp/functions"
 . "$tmp/functions"
 ifc=eth0 last_rx=100 last_tx=5 sample_start=100 sample_at=101 d_rx=100 d_tx=5
@@ -117,11 +117,26 @@ sample_cpu
 echo "PASS CPU"
 
 # 用实际主循环模拟首包丢失、第二次成功和后续常规上报，全程不联网。
-sed -n '/^  if \[ "\$IFACE" = "auto" \]/,$p' agent.sh > "$tmp/functions"
+sed -n '/^wait_interval() {/,/^}/p' agent.sh > "$tmp/functions"
+. "$tmp/functions"
+(
+  INTERVAL=3
+  sleep() { echo "$1"; }
+  [ "$(wait_interval 120.90 121.30)" = 2.60 ]
+  [ "$(wait_interval 120.90 124.00)" = 3 ]
+  [ "$(wait_interval 120.90 '')" = 3 ]
+  [ "$(wait_interval 120.90 119.00)" = 3 ]
+  INTERVAL=10
+  [ "$(wait_interval 120.90 121.30)" = 9.60 ]
+  sleep() { case "$1" in *.*) return 1;; esac; echo "$1"; }
+  [ "$(wait_interval 120.90 121.30)" = 10 ]
+)
+echo "PASS interval"
+sed -n '/^  read -r loop_start /,$p' agent.sh | sed 's|< /proc/uptime|< "$tmp/uptime"|g' > "$tmp/functions"
 check_info() (
   IFACE=eth0 HOST=sample VER=abc INTERVAL=$2 info="" info_at="" info_fails=0 round=0 failures=$1
   stream=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-  sample_network() { round=$((round+1)); }
+  sample_network() { round=$((round+1)); echo '100.50 0' > "$tmp/uptime"; }
   queue_sample() { :; }
   prepare_batch() { batch="1 0 0 1 [[1,1,2,0,0]]"; }
   build_sys() { up=$((round*INTERVAL)); sys='{}'; mount_at=""; }
@@ -132,7 +147,16 @@ check_info() (
   clean() { echo "$1"; }
   post() { echo "$1" >> "$STATE"; [ "$round" -gt "$failures" ] || return 1; echo '{"ok":true}'; }
   ack_samples() { :; }
-  sleep() { if [ "$round" -eq 3 ]; then exit 0; fi; }
+  sleep() {
+    if [ "$round" -le "$failures" ]; then
+      [ "$1" = "$INTERVAL" ] || exit 1
+    else
+      [ "$1" = "$((INTERVAL-1)).50" ] || exit 1
+    fi
+    if [ "$round" -eq 3 ]; then exit 0; fi
+    echo '100.00 0' > "$tmp/uptime"
+  }
+  echo '100.00 0' > "$tmp/uptime"
   : > "$STATE"
   { echo 'while :; do'; cat "$tmp/functions"; } > "$STATE.tmp"
   . "$STATE.tmp"
