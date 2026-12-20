@@ -1,0 +1,88 @@
+"""仅提取安装参数校验和启动检查逻辑，模拟 systemd，不接触系统配置。"""
+import os
+from pathlib import Path
+import subprocess
+import sys
+import unittest
+
+SHELL = [os.environ["BUSYBOX"], "sh"] if os.getenv("BUSYBOX") else ["sh"]
+PANEL = Path("install_panel.sh").read_text(encoding="utf8")
+AGENT = Path("install.sh").read_text(encoding="utf8")
+MOCK = r"""
+set -e
+systemctl() {
+  case "$1" in
+    daemon-reload|enable) return 0 ;;
+    restart) return "$RESTART_RC" ;;
+    is-active) echo "$STATUS"; [ "$STATUS" = active ] ;;
+    *) exit 90 ;;
+  esac
+}
+sleep() { :; }
+journalctl() { echo "MOCK journal: $*"; return 1; }
+"""
+
+def run_shell(commands, **env):
+    result = subprocess.run(SHELL, input=commands.encode("utf8"), stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, timeout=10, env=dict(os.environ, **env))
+    return result.returncode, result.stdout.decode("utf8", "replace")
+
+
+class InstallerTests(unittest.TestCase):
+    def launch(self, source, state="active", restart=0):
+        tail = source[source.rindex("\nsystemctl daemon-reload\n"):]
+        return run_shell(MOCK + tail, STATUS=state, RESTART_RC=str(restart), PASSWORD="")
+
+    def test_start_success(self):
+        for script in (PANEL, AGENT):
+            status, log = self.launch(script)
+            self.assertEqual(status, 0, log)
+            self.assertIn("active", log)
+            self.assertNotIn("MOCK journal", log)
+
+    def test_failed_start_is_an_error_with_diagnostics(self):
+        for script, unit in [(PANEL, "vps-traffic-panel"), (AGENT, "vps-traffic-agent")]:
+            for state, restart in [("failed", 0), ("activating", 0), ("inactive", 1)]:
+                with self.subTest(unit=unit, state=state):
+                    status, log = self.launch(script, state, restart)
+                    self.assertNotEqual(status, 0, log)
+                    self.assertIn("MOCK journal: -u " + unit, log)
+                    self.assertNotIn("完成，状态", log)
+
+    def panel_args(self, **changes):
+        block = PANEL[PANEL.index("PORT=${PORT:-8080}"):PANEL.index("# 专用系统用户")]
+        params = dict(DOMAIN="traffic.test", PORT="8080", LISTEN="127.0.0.1", TZNAME="UTC", PASSWORD="",
+                      PROXIES="127.0.0.1,::1,172.16.0.0/12", CF="off", PY=Path(sys.executable).as_posix())
+        params.update(changes)
+        return run_shell('set -e\npython3() { "$PY" "$@"; }\n' + block, **params)
+
+    def test_valid_panel_settings(self):
+        for addr in ("0.0.0.0", "::", "::1"):
+            status, log = self.panel_args(LISTEN=addr, PORT="65535", DOMAIN="traffic.test:8443")
+            self.assertEqual(status, 0, log)
+
+    def test_invalid_settings_stop_before_install(self):
+        for key, value in [("PORT","0"), ("PORT","65536"), ("DOMAIN","traffic.test:99999"),
+                           ("LISTEN","123.456.789.1"), ("PROXIES","10.0.0.0/72"),
+                           ("TZNAME","Wrong/Timezone"), ("PASSWORD","abc1234"), ("PASSWORD","12345678\nx")]:
+            with self.subTest(key=key, value=value):
+                status, log = self.panel_args(**{key:value})
+                self.assertNotEqual(status, 0, log)
+
+    def test_password_prompt_restores_echo_on_eof(self):
+        parser = PANEL[PANEL.index("set -e\n"):PANEL.index('[ "$(id -u)"')]
+        block = 'stty() { echo "stty $1"; }\nset -- --ask-password\n{\n' + parser + '} < /dev/null\n'
+        status, log = run_shell(block)
+        self.assertNotEqual(status, 0, log)
+        self.assertIn("stty -echo", log)
+        self.assertIn("stty echo", log)
+
+    def test_agent_interval(self):
+        block = AGENT[AGENT.index("printf '%s' \"$INTERVAL\""):AGENT.index('if [ -n "$AGENT_FILE" ]')]
+        for val in ("0","1","300","301","999"):
+            status, log = run_shell("set -e\n"+block, INTERVAL=val)
+            self.assertEqual(status == 0, 1 <= int(val) <= 300, (val,log))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

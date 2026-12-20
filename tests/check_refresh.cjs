@@ -325,3 +325,94 @@ test("重新打开延迟管理不恢复旧编辑目标，乱序请求只采用�
   queue[0].resolve({tasks:[],status:"old"}); await first;
   assert.equal(run("LATM.data.status"),"new");
 });
+
+function latencyManager(view) {
+  const page=setup(), {run,get}=page;
+  const boxes=[1,2].map(sid=>{
+    const inputs=[1,2,3].map(id=>({value:String(id),checked:false}));
+    return {dataset:{sid:String(sid)},inputs,
+      querySelectorAll:selector=>selector==="input:checked"?inputs.filter(x=>x.checked):inputs};
+  });
+  const moves=[0,1].map(i=>({dataset:{i:String(i),mv:"down"}}));
+  get("#latMgr").querySelectorAll=sel=>sel===".checks[data-sid]"?boxes:sel==="[data-mv]"?moves:[];
+  run('SERVERS=[{id:1,name:"A"},{id:2,name:"B"}]; LATM.view='+JSON.stringify(view)+'; LATM.data={tasks:[1,2,3].map(id=>({id,servers:[],name:"t"+id,kind:"icmp",host:"probe.invalid"}))}; renderLatMgr()');
+  return {...page,boxes,moves};
+}
+
+test("延迟服务器快速勾选按节点串行写入，只保留最后选择",{timeout:2000},async()=>{
+  const {boxes,queue,run}=latencyManager("server");
+  const [a,b]=boxes;
+  a.inputs[0].checked=true;
+  const first=a.onchange();
+  a.inputs[1].checked=true; a.onchange();
+  a.inputs[0].checked=false; a.onchange();
+  b.inputs[2].checked=true;
+  const other=b.onchange();
+  assert.deepEqual(queue.map(r=>r.path),["/api/latency/server/1","/api/latency/server/2"]);
+  assert.deepEqual(JSON.parse(queue[0].options.body),{tasks:[1]});
+  queue[1].resolve({}); await other;
+  queue[0].resolve({}); await nextTurn();
+  assert.equal(queue[2].path,"/api/latency/server/1");
+  assert.deepEqual(JSON.parse(queue[2].options.body),{tasks:[2]});
+  queue[2].resolve({}); await first;
+  assert.equal(run("JSON.stringify(LATM.data.tasks.map(t=>t.servers))"),"[[],[1],[2]]");
+  assert.equal(queue[3].path,"/api/latency");
+});
+
+test("延迟勾选最后一次写入失败时恢复已确认的勾选",{timeout:2000},async()=>{
+  const {boxes,queue,get}=latencyManager("server");
+  const [a]=boxes;
+  a.inputs[0].checked=true;
+  const done=a.onchange();
+  a.inputs[1].checked=true; a.onchange();
+  queue[0].resolve({}); await nextTurn();
+  queue[1].reject(new Error("offline")); await done;
+  const html=get("#latMgr").innerHTML;
+  assert.match(html,/value="1" checked/);
+  assert.doesNotMatch(html,/value="2" checked/);
+  assert.match(get("#toast").textContent,/offline/);
+});
+
+test("延迟任务连续下移按顺序保存，失败回退到已保存的排序",{timeout:2000},async()=>{
+  const {moves,queue,run}=latencyManager("task");
+  const first=moves[0].onclick(); moves[1].onclick();
+  assert.equal(queue.length,1);
+  assert.deepEqual(JSON.parse(queue[0].options.body),{ids:[2,1,3]});
+  assert.equal(run("LATM.data.tasks.map(t=>t.id).join()"),"2,3,1");
+  queue[0].resolve({}); await nextTurn();
+  assert.deepEqual(JSON.parse(queue[1].options.body),{ids:[2,3,1]});
+  queue[1].reject(new Error("failed")); await first;
+  assert.equal(run("LATM.data.tasks.map(t=>t.id).join()"),"2,1,3");
+  queue[2].reject(new Error("offline")); await nextTurn();
+  assert.equal(run("LATM.data.tasks.map(t=>t.id).join()"),"2,1,3");
+});
+
+test("较早的延迟列表刷新不能覆盖正在保存的取消全选",{timeout:2000},async()=>{
+  const {run,boxes,queue}=latencyManager("server");
+  const [a]=boxes;
+  a.inputs[0].checked=true;
+  const one=a.onchange();
+  queue[0].resolve({}); await one;
+  assert.equal(queue[1].path,"/api/latency");
+  a.inputs[0].checked=false;
+  const clear=a.onchange();
+  assert.deepEqual(JSON.parse(queue[2].options.body),{tasks:[]});
+  queue[1].resolve({tasks:[{id:1,name:"old",kind:"icmp",host:"probe.invalid",servers:[1]}]});
+  await nextTurn();
+  assert.equal(run("LATM.data.tasks[0].servers.length"),0);
+  queue[2].resolve({}); await clear;
+});
+
+test("延迟管理重开后等旧写入完成再读取，不显示旧提示",{timeout:2000},async()=>{
+  const {boxes,run,queue,get}=latencyManager("server");
+  boxes[0].inputs[0].checked=true;
+  const first=boxes[0].onchange();
+  const reopened=run("openLatency()");
+  assert.equal(queue.length,1);
+  queue[0].resolve({}); await first; await nextTurn();
+  assert.equal(queue.length,2);
+  assert.equal(queue[1].path,"/api/latency");
+  queue[1].resolve({tasks:[],status:"fresh"}); await reopened;
+  assert.equal(run("LATM.data.status"),"fresh");
+  assert.notEqual(get("#toast").textContent,"已保存");
+});

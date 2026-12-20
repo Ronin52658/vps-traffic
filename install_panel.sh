@@ -13,14 +13,19 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --ask-password)
       # 交互输入密码，不会留在 shell 历史和进程列表里
-      stty -echo 2>/dev/null; printf '新密码（至少 8 位）：'; read -r PASSWORD; stty echo 2>/dev/null; echo
+      stty -echo 2>/dev/null
+      trap 'stty echo 2>/dev/null || true' EXIT
+      printf '新密码（至少 8 位）：'
+      IFS= read -r PASSWORD || { echo "取消设置密码" >&2; exit 1; }
+      stty echo 2>/dev/null; trap - EXIT; echo
+      [ -n "$PASSWORD" ] || { echo "密码不能为空" >&2; exit 1; }
       shift ;;
     --port) PORT=$2; shift 2 ;;
     --domain) DOMAIN=$2; shift 2 ;;
     --proxy) PROXIES=$2; shift 2 ;;
     --listen) LISTEN=$2; shift 2 ;;
     --cloudflare) CF=$2; shift 2 ;;
-    --password) PASSWORD=$2; shift 2 ;;
+    --password) PASSWORD=$2; [ -n "$PASSWORD" ] || { echo "密码不能为空" >&2; exit 1; }; shift 2 ;;
     --tz) TZNAME=$2; shift 2 ;;
     --uninstall) UNINSTALL=1; shift ;;
     *) echo "未知参数：$1"; exit 1 ;;
@@ -82,6 +87,42 @@ printf '%s' "$TZNAME" | grep -Eq '^[A-Za-z0-9_+/-]{1,64}$' || { echo "--tz 格�
 printf '%s' "$PORT" | grep -Eq '^[0-9]{1,5}$' || { echo "--port 须为数字"; exit 1; }
 printf '%s' "$LISTEN" | grep -Eq '^[0-9A-Fa-f.:]+$' || { echo "--listen 格式不对：$LISTEN"; exit 1; }
 
+# 在覆盖配置和重启之前，按服务端实际使用的解析规则检查参数。
+python3 - "$PORT" "$LISTEN" "$PROXIES" "$TZNAME" "$PUBLIC_URL" <<'PY'
+import ipaddress
+import sys
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+port, listen, proxies, tz, url = sys.argv[1:]
+if not 1 <= int(port) <= 65535:
+    sys.exit("--port 须在 1–65535 之间")
+host = url.removeprefix("https://")
+if ":" in host and not 1 <= int(host.rsplit(":", 1)[1]) <= 65535:
+    sys.exit("--domain 中的端口须在 1–65535 之间")
+try:
+    ipaddress.ip_address(listen)
+except ValueError:
+    sys.exit("--listen 须为有效的 IPv4 或 IPv6 地址")
+for proxy in proxies.split(","):
+    try:
+        ipaddress.ip_network(proxy, strict=False)
+    except ValueError:
+        sys.exit(f"--proxy 中的地址或网段无效：{proxy}")
+try:
+    ZoneInfo(tz)
+except (ValueError, ZoneInfoNotFoundError):
+    sys.exit(f"无法加载时区 {tz}，请检查 --tz 和系统的 tzdata")
+PY
+
+if [ -n "$PASSWORD" ]; then
+  printf '%s' "$PASSWORD" | python3 -c '
+import sys
+pw = sys.stdin.buffer.read().decode("utf8")
+if len(pw) < 8 or "\n" in pw or "\r" in pw:
+    sys.exit("密码至少 8 位且不能含换行")
+'
+fi
+
 # 专用系统用户：没有 shell、没有家目录
 id "$USR" >/dev/null 2>&1 || useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "$USR"
 
@@ -142,19 +183,25 @@ fi
 
 systemctl daemon-reload
 systemctl enable vps-traffic-panel >/dev/null 2>&1
-systemctl restart vps-traffic-panel
-sleep 2
-state=$(systemctl is-active vps-traffic-panel || true)
+state=""
+if systemctl restart vps-traffic-panel; then
+  sleep 2
+  state=$(systemctl is-active vps-traffic-panel || true)
+fi
+if [ "$state" != "active" ]; then
+  echo "面板启动失败（${state:-重启或状态查询失败}），最近日志：" >&2
+  journalctl -u vps-traffic-panel -n 30 --no-pager >&2 || true
+  if [ -n "$PASSWORD" ]; then
+    echo "密码已写入。若未保存密码，排除故障后可用 sh install_panel.sh --ask-password 重设。" >&2
+  fi
+  exit 1
+fi
 
 echo
 echo "部署完成，状态：$state（以 $USR 用户 + 只读沙箱运行）"
 echo "访问地址：$PUBLIC_URL（强制 HTTPS，直接访问 IP:$PORT 会被拒绝）"
 if [ -n "$PASSWORD" ]; then echo "登录密码：$PASSWORD"; else echo "登录密码：沿用原来的密码"; fi
 echo "数据目录：$DATA"
-if [ "$state" != "active" ]; then
-  echo; echo "启动失败，最近日志："
-  journalctl -u vps-traffic-panel -n 30 --no-pager 2>/dev/null || true
-fi
 echo
 echo "反代设置（Nginx Proxy Manager）：域名 ${PUBLIC_URL#https://} → http://<这台机器的 IP>:$PORT，"
 echo "  申请 Let's Encrypt 证书并开启 Force SSL。反代来源须在信任列表内：$PROXIES"

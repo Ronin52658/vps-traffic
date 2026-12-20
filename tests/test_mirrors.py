@@ -15,18 +15,24 @@ PIN = json.loads(Path("agent_pin.json").read_text(encoding="utf8"))
 # 从实际前端生成整段命令，使用假 Token。网络与安装在同一个 shell 中被替换为记录调用的函数。
 GENERATOR = """
 const html = require("node:fs").readFileSync("index.html", "utf8");
-const src = html.slice(html.indexOf("const MIRRORS ="),html.indexOf("function altInstallHtml("));
-const META = {agent:require("./agent_pin.json"),base_url:"https://panel.example",interval:5};
-process.stdout.write(require("node:vm").runInNewContext(src+"mirrorCmd(token)",{META,token:process.argv[1]||null}));
+const src = html.slice(html.indexOf("const dlCmd ="),html.indexOf("function altInstallHtml("));
+const META = {agent:{...require("./agent_pin.json"),local_only:false},base_url:"https://panel.example",interval:5};
+const call = process.argv[2] === "direct" ? "installCmd(token)" : "mirrorCmd(token)";
+process.stdout.write(require("node:vm").runInNewContext(src+call,{META,token:process.argv[1]||null}));
 """
 
-def command(token=""):
-    return subprocess.check_output(["node", "-e", GENERATOR, token], encoding="utf8")
+def command(token="", method="mirror"):
+    return subprocess.check_output(["node", "-e", GENERATOR, token, method], encoding="utf8")
 
 MOCK = r'''
 id() { echo 0; }
 sh() {
-  [ "$2" = "--agent-file" ] && cmp "$1" install.sh && cmp "$3" agent.sh || exit 77
+  cmp "$1" install.sh || exit 77
+  case "$2" in
+    --ref) [ "$3" = "$COMMIT" ] || exit 77 ;;
+    --agent-file) cmp "$3" agent.sh || exit 77 ;;
+    *) exit 77 ;;
+  esac
   shift 3
   echo "EXEC $*"
   return "$INSTALL_RC"
@@ -56,7 +62,7 @@ request() {
   case "$MODE:$source:$requested" in
     outage:*|split:primary:install.sh|update:direct:*|retry:primary:*) return 6 ;;
     split:backup:agent.sh) return 28 ;;
-    split:primary:agent.sh|corrupt:*:agent.sh|update:primary:install.sh)
+    badinstall:*:install.sh|split:primary:agent.sh|corrupt:*:agent.sh|update:primary:install.sh)
       echo '<html>error</html>' > "$out"; return 0 ;;
   esac
   cp "$requested" "$out"
@@ -67,6 +73,7 @@ class MirrorTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.install = command("mock_token_for_test")
+        cls.direct = command("mock_token_for_test", "direct")
         cls.upgrade = command()
         cls.update = Path("update.sh").read_text(encoding="utf8").replace(
             "/etc/vps-traffic/agent.conf", "agent_pin.json")
@@ -76,7 +83,8 @@ class MirrorTests(unittest.TestCase):
         folder.mkdir(mode=0o755 if os.name == "nt" else 0o700)
         self.addCleanup(folder.rmdir)
         env = dict(os.environ, TMPDIR=Path(folder).as_posix(), MIRROR=mirror, FORCE="0",
-                   MODE=mode, PIN_MODE=pin, INSTALL_RC=str(rc))
+                   MODE=mode, PIN_MODE=pin, INSTALL_RC=str(rc), COMMIT=PIN["commit"])
+        script = script.replace("/root/vps-traffic-install.sh", (folder / "install.sh").as_posix())
         script = script.replace("/opt/vps-traffic/agent.sh", "agent.sh" if current else "missing-agent")
         if wget:
             script = script.replace("command -v curl", "false")
@@ -87,6 +95,16 @@ class MirrorTests(unittest.TestCase):
         self.assertEqual(list(Path(folder).iterdir()), [], output)
         self.assertNotIn("mock_token_for_test", "".join(s for s in output.splitlines() if s.startswith("GET ")))
         return output
+
+    def test_direct_install(self):
+        for wget in (False, True):
+            with self.subTest(wget=wget):
+                text = self.simulate(self.direct, wget=wget)
+                self.assertIn("EXEC --server https://panel.example --token mock_token_for_test --interval 5", text)
+        for mode, status in (("outage", 6), ("badinstall", 1)):
+            with self.subTest(mode=mode):
+                self.assertNotIn("EXEC ", self.simulate(self.direct, mode=mode, status=status))
+        self.assertEqual(self.simulate(self.direct, rc=42, status=42).count("EXEC "), 1)
 
     def test_separate_sources(self):
         text = self.simulate(self.install, mode="split")

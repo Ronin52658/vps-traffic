@@ -36,6 +36,7 @@ import ipaddress
 import re
 import secrets
 import shutil
+import socket
 import sys
 import sqlite3
 import tempfile
@@ -760,21 +761,48 @@ def alive_loop():
             print(f"[alive] {e}")
 
 
-_RECOVERED = []                 # 恢复上线、等待合并发送的：[(名称, 离线秒数)]
-_RECOVER_LOCK = threading.Lock()
+_RECOVERED = {}                 # 节点 ID -> 离线秒数。所有更新都在 DB_LOCK 内完成。
+
+
+def send_status_lines(head, lines):
+    """按完整节点分段，避免超过 Telegram 单条 4096 字符的上限。"""
+    # 以 UTF-16 码元保守计数，给多段消息的页码留出空间。
+    chunks = [[]]
+    capacity = 4096 - len(head.encode("utf-16-le")) // 2 - 32
+    remaining = capacity
+    for line in lines:
+        size = 1 + len(line.encode("utf-16-le")) // 2
+        if size > remaining:
+            chunks.append([])
+            remaining = capacity
+        chunks[-1].append(line)
+        remaining -= size
+    for i, chunk in enumerate(chunks, 1):
+        page = f"（{i}/{len(chunks)}）" if len(chunks) > 1 else ""
+        tg_send(head + page + "\n" + "\n".join(chunk))
 
 
 def flush_recovered():
-    with _RECOVER_LOCK:
-        items = _RECOVERED[:]
-        _RECOVERED.clear()
+    if not _RECOVERED:
+        return
+    # 合并期间节点可能改名、关闭通知或被删除。按当前设置和名称重新筛选。
+    items = []
+    with txn(after_commit=[_RECOVERED.clear]) as conn:
+        if not OFFLINE_NOTIFY:
+            return
+        site = get_site_name_conn(conn)
+        for sid, elapsed in _RECOVERED.items():
+            row = conn.execute("SELECT name FROM servers WHERE id=? AND notify_offline=1 AND alive_state='online'",
+                               (sid,)).fetchone()
+            if row:
+                items.append((row["name"], elapsed))
     if not items:
         return
-    site = get_site_name()
     if len(items) == 1:
         tg_send(f"🟢 [{site}] {items[0][0]} 恢复上线\n离线时长：{fmt_dur(items[0][1])}")
     else:
-        tg_send(f"🟢 [{site}] {len(items)} 台 VPS 恢复上线\n" + "\n".join(f"· {n}（离线 {fmt_dur(d)}）" for n, d in items))
+        send_status_lines(f"🟢 [{site}] {len(items)} 台 VPS 恢复上线",
+                          [f"· {n}（离线 {fmt_dur(d)}）" for n, d in items])
 
 
 def check_alive(now):
@@ -795,7 +823,7 @@ def check_alive(now):
         site = get_site_name()
         lines = [f"· {r['name']}（最后上报 {fmt_time(r['last_seen'])}，{fmt_dur(now - r['last_seen'])}前）" for r in gone]
         head = f"🔴 [{site}] {gone[0]['name']} 离线" if len(gone) == 1 else f"🔴 [{site}] {len(gone)} 台 VPS 离线"
-        tg_send(head + "\n" + "\n".join(lines))
+        send_status_lines(head, lines)
 
 
 def fmt_bytes(n):
@@ -828,9 +856,15 @@ LAST_REPORT = {}
 RECENT = collections.defaultdict(lambda: collections.deque(maxlen=240))
 
 
-def record_recovery(name, elapsed):
-    with _RECOVER_LOCK:
-        _RECOVERED.append((name, elapsed))
+def record_recovery(sid, elapsed):
+    _RECOVERED[sid] = elapsed
+
+
+def forget_server(sid):
+    """仅在节点删除成功后清理内存采样和未发出的恢复通知。"""
+    LAST_REPORT.pop(sid, None)
+    RECENT.pop(sid, None)
+    _RECOVERED.pop(sid, None)
 
 
 def publish_sample(sid, timestamp, point):
@@ -1114,7 +1148,7 @@ def handle_report(token, body, ip=""):
         if srv["alive_state"] != "online":
             conn.execute("UPDATE servers SET alive_state='online' WHERE id=?", (srv["id"],))
             if srv["alive_state"] == "offline" and srv["notify_offline"] and OFFLINE_NOTIFY:
-                after_commit.append(partial(record_recovery, srv["name"], now - srv["last_seen"]))
+                after_commit.append(partial(record_recovery, srv["id"], now - srv["last_seen"]))
         if not samples:
             # 满批重试也会收到新间隔，且可能携带新探测结果。流量、速率和系统指标不重复写入。
             conn.execute("UPDATE servers SET last_seen=?, last_interval=? WHERE id=?", (now, interval, srv["id"]))
@@ -1975,8 +2009,7 @@ def restore_backup(upload_path):
                     live.close()
                 RECENT.clear()
                 LAST_REPORT.clear()
-                with _RECOVER_LOCK:
-                    _RECOVERED.clear()
+                _RECOVERED.clear()
             finally:
                 stage.close()
     finally:
@@ -2591,7 +2624,8 @@ class Handler(BaseHTTPRequestHandler):
         if not m:
             return self.send_json(404, {"error": "not found"})
         sid, sub = int(m.group(1)), m.group(2)
-        with txn() as conn:
+        after_commit = []
+        with txn(after_commit) as conn:
             srv = conn.execute("SELECT * FROM servers WHERE id=?", (sid,)).fetchone()
             if srv is None:
                 return self.send_json(404, {"error": "服务器不存在"})
@@ -2613,6 +2647,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(200, {"ok": True})
             if sub is None and method == "DELETE":
                 conn.execute("DELETE FROM servers WHERE id=?", (sid,))
+                after_commit.append(partial(forget_server, sid))
                 return self.send_json(200, {"ok": True})
             if sub == "daily" and method == "GET":
                 return self.send_json(200, daily_stats(conn, sid, *parse_range(qs, now)))
@@ -2650,9 +2685,12 @@ class LimitedServer(ThreadingHTTPServer):
     daemon_threads = True
     request_queue_size = 128
 
-    def __init__(self, *a, **kw):
+    def __init__(self, server_address, *a, **kw):
+        # TCPServer 在 __init__ 中就创建套接字，必须先按监听地址选协议族。
+        if ":" in server_address[0]:
+            self.address_family = socket.AF_INET6
         self._slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
-        super().__init__(*a, **kw)
+        super().__init__(server_address, *a, **kw)
 
     def verify_request(self, request, client_address):
         """强制 HTTPS 时，非信任反代的连接在读取任何数据前直接断开：
@@ -2698,7 +2736,8 @@ def main():
     threading.Thread(target=maintenance_loop, daemon=True).start()
     threading.Thread(target=alive_loop, daemon=True).start()
     httpd = LimitedServer((LISTEN, PORT), Handler)
-    print(f"[start] 面板运行于 http://{LISTEN}:{PORT}  时区 {TZ_NAME}")
+    host = f"[{LISTEN}]" if httpd.address_family == socket.AF_INET6 else LISTEN
+    print(f"[start] 面板运行于 http://{host}:{PORT}  时区 {TZ_NAME}")
     if REQUIRE_HTTPS:
         print(f"[start] 强制 HTTPS：只接受来自 {os.environ.get('VT_TRUSTED_PROXIES', '127.0.0.1,::1')} "
               f"的 HTTPS 反代请求" + (f"，访问地址 {PUBLIC_URL}" if PUBLIC_URL else ""))

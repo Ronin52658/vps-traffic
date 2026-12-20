@@ -1976,7 +1976,7 @@ function bindForm(onSubmit, original = null) {
 
 // Agent 从 GitHub 固定提交安装：先下载 install.sh 并校验 SHA256，通过才运行；install.sh 再校验 agent.sh
 // 下载命令：有 curl 用 curl，只有 wget 的精简系统用 wget（很多 VPS 模板默认不带 curl）
-const dlCmd = (f, url) => `if command -v curl >/dev/null; then curl -fsSL --proto '=https' -o ${f} ${url}; else wget -q --https-only -O ${f} ${url}; fi`;
+const dlCmd = (f, url) => `if command -v curl >/dev/null; then curl -fsSL --proto '=https' --connect-timeout 5 -m 20 -o ${f} ${url}; else wget -q --https-only -T 15 -t 1 -O ${f} ${url}; fi`;
 function installCmd(token) {
   const b = META.base_url, a = META.agent;
   if (!a) return "# 面板没有配置 Agent 固定版本（agent_pin.json），无法生成安装命令";
@@ -1984,11 +1984,11 @@ function installCmd(token) {
     "# 先将本地包里的 install.sh 和 agent.sh 上传到这台 VPS 的 /root/ 目录",
     `cd /root && echo "${a.install_sha256}  install.sh" | sha256sum -c - && sh ./install.sh --agent-file ./agent.sh --server '${b}' --token ${token} --interval ${META.interval || 3}`,
   ].join("\n");
-  const f = "/root/vps-traffic-install.sh";
   return [
-    dlCmd(f, `https://raw.githubusercontent.com/${a.repo}/${a.commit}/install.sh`) + " &&",
-    `echo "${a.install_sha256}  ${f}" | sha256sum -c - && sh ${f} --ref ${a.commit} --server '${b}' --token ${token} --interval ${META.interval || 3}`,
-    `rm -f ${f}`,
+    `( f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; ` +
+      dlCmd('"$f"', `https://raw.githubusercontent.com/${a.repo}/${a.commit}/install.sh`) + " &&",
+    `echo "${a.install_sha256}  $f" | sha256sum -c - && sh "$f" --ref ${a.commit} --server '${b}' --token ${token} --interval ${META.interval || 3}`,
+    ")",
   ].join("\n");
 }
 // VPS 连不上 GitHub 时的两种装法：手动上传文件 / 经镜像下载。两种都照样校验 SHA256
@@ -2401,6 +2401,61 @@ function renderGroupForm(el, g) {
 
 /* ---------- 延迟监测：管理测试目标（首页“设置”里进入） ---------- */
 const LATM = {view: "task", data: null, editing: null, request: 0};
+// 服务器勾选和任务排序都提交完整列表。同一列表只允许一个在途写入，期间只保留最后一次选择。
+const latWrites = new Map();
+function saveLatList(sid, next) {
+  const data = LATM.data, seq = detailSeq;
+  const current = () => seq === detailSeq && data === LATM.data;
+  const ordering = sid == null;
+  const path = ordering ? "/api/latency/order" : `/api/latency/server/${sid}`;
+  const before = ordering ? data.tasks : data.tasks.filter(t => t.servers.includes(sid)).map(t => t.id);
+  function apply(value) {
+    if (ordering) data.tasks = value;
+    else for (const t of data.tasks) {
+      t.servers = t.servers.filter(id => id !== sid);
+      if (value.includes(t.id)) t.servers.push(sid);
+    }
+  }
+  ++LATM.request; // 在这次修改前发出的读取不能覆盖新的选择
+  const pending = latWrites.get(path);
+  const state = pending || {confirmed: before};
+  state.next = next;
+  latWrites.set(path, state);
+  apply(next);
+  if (ordering) renderLatMgr();
+  if (pending) return state.done;
+
+  state.done = (async () => {
+    try {
+      while (state.next) {
+        const value = state.next;
+        state.next = null;
+        const body = ordering ? {ids: value.map(t => t.id)} : {tasks: value};
+        try {
+          await api(path, {method: ordering ? "POST" : "PUT", body: JSON.stringify(body)});
+          state.confirmed = value;
+        } catch (e) {
+          if (state.next) continue; // 下一次提交仍是完整列表
+          if (current()) {
+            apply(state.confirmed);
+            if (!LATM.editing) renderLatMgr();
+            toast("保存失败，已恢复上次确认的设置。" + e.message);
+          }
+          return;
+        }
+      }
+      if (current() && !ordering) toast("已保存");
+    } finally {
+      latWrites.delete(path);
+      if (current() && !latWrites.size && !LATM.editing) {
+        if (LATM.view === "task") renderLatMgr();
+        // 复核服务器实际状态，包括请求成功但响应丢失的情况。
+        reloadLatMgr();
+      }
+    }
+  })();
+  return state.done;
+}
 
 async function openLatency() {
   CUR = null; LATM.editing = null; LATM.data = null;
@@ -2419,6 +2474,8 @@ async function reloadLatMgr() {
   const seq = detailSeq, request = ++LATM.request;
   const current = () => seq === detailSeq && request === LATM.request;
   try {
+    if (latWrites.size) await Promise.all([...latWrites.values()].map(s => s.done));
+    if (!current()) return;
     const data = await api("/api/latency");
     if (!current()) return;
     if (!SERVERS.length) await refresh();
@@ -2446,10 +2503,9 @@ function renderLatMgr() {
       <h3><span class="flag">${flag(s.country)}</span> ${esc(s.name)}</h3>
       <div class="checks" data-sid="${s.id}">${tasks.map(t => `<label title="${esc(latTarget(t))}">
         <input type="checkbox" value="${t.id}" ${t.servers.includes(s.id) ? "checked" : ""}>${esc(t.name)}</label>`).join("")}</div></div>`).join("");
-    el.querySelectorAll(".checks[data-sid]").forEach(box => box.onchange = async () => {
+    el.querySelectorAll(".checks[data-sid]").forEach(box => box.onchange = () => {
       const ids = [...box.querySelectorAll("input:checked")].map(i => +i.value);
-      try { await api(`/api/latency/server/${box.dataset.sid}`, {method: "PUT", body: JSON.stringify({tasks: ids})}); toast("已保存"); await reloadLatMgr(); }
-      catch (e) { toast(e.message); }
+      return saveLatList(+box.dataset.sid, ids);
     });
     return;
   }
@@ -2464,13 +2520,14 @@ function renderLatMgr() {
         <button class="btn sq" data-edit="${i}">编辑</button>
       </span>
     </div>`).join("")}</div>`;
-  el.querySelectorAll("[data-edit]").forEach(b => b.onclick = () => { LATM.editing = tasks[+b.dataset.edit]; renderLatMgr(); });
-  el.querySelectorAll("[data-mv]").forEach(b => b.onclick = async () => {
+  el.querySelectorAll("[data-edit]").forEach(b => {
+    b.disabled = latWrites.size > 0;
+    b.onclick = () => { LATM.editing = tasks[+b.dataset.edit]; renderLatMgr(); };
+  });
+  el.querySelectorAll("[data-mv]").forEach(b => b.onclick = () => {
     const i = +b.dataset.i, list = [...tasks], [it] = list.splice(i, 1);
     list.splice(b.dataset.mv === "up" ? i - 1 : i + 1, 0, it);
-    LATM.data.tasks = list; renderLatMgr();
-    try { await api("/api/latency/order", {method: "POST", body: JSON.stringify({ids: list.map(t => t.id)})}); }
-    catch (e) { toast(e.message); await reloadLatMgr(); }
+    return saveLatList(null, list);
   });
 }
 

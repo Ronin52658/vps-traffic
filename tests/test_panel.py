@@ -2,6 +2,7 @@
 import importlib.util
 import os
 import secrets
+import socket
 import sqlite3
 import sys
 import tempfile
@@ -33,6 +34,7 @@ class PanelTests(unittest.TestCase):
         vt.TZ = BASE_TZ
         vt.RECENT.clear()
         vt.LAST_REPORT.clear()
+        vt._RECOVERED.clear()
         vt.LAST_VIEW = 0
         vt.START_TIME = T - 86400
         self.token = secrets.token_urlsafe(24)
@@ -539,6 +541,81 @@ class PanelTests(unittest.TestCase):
             self.report(T+482)
             vt.flush_recovered()
             self.assertEqual(notify.call_count, 2)
+
+    def test_listen_family(self):
+        """模拟套接字创建，不绑定端口。IPv6 实例不影响随后创建的 IPv4 实例。"""
+        for host, expected in (("::1",socket.AF_INET6), ("::",socket.AF_INET6),
+                               ("127.0.0.1",socket.AF_INET), ("0.0.0.0",socket.AF_INET)):
+            with self.subTest(host=host), patch.object(socket, "socket") as create:
+                with vt.LimitedServer((host,0),vt.Handler,bind_and_activate=False) as server:
+                    self.assertEqual(create.call_args.args[0],expected)
+                    self.assertEqual(server.address_family,expected)
+
+    def recover_node(self):
+        self.report(T)
+        vt.check_alive(T+200)
+        self.report(T+201,sys={"cpu":20})
+        self.assertEqual(len(vt._RECOVERED),1)
+
+    def test_recovery_respects_notify_switches(self):
+        """合并发送前的全局和单机关闭都立即生效，重新打开时不补发。"""
+        self.recover_node()
+        self.server_api(T+202,"PUT","",{"notify_offline":False})
+        with patch.object(vt,"tg_send") as send:
+            vt.flush_recovered()
+            send.assert_not_called()
+        self.server_api(T+203,"PUT","",{"notify_offline":True})
+        self.recover_node()
+        with patch.object(vt,"tg_send") as send:
+            vt.set_notify(False)
+            vt.flush_recovered()
+            vt.set_notify(True)
+            vt.flush_recovered()
+            send.assert_not_called()
+
+    def test_recovery_after_rename(self):
+        self.recover_node()
+        self.server_api(T+202,"PUT","",{"name":"renamed"})
+        with patch.object(vt,"tg_send") as send:
+            vt.flush_recovered()
+            vt.flush_recovered()
+            send.assert_called_once()
+            self.assertIn("renamed 恢复上线",send.call_args.args[0])
+
+    def test_delete_drops_pending_recovery_and_samples(self):
+        self.recover_node()
+        self.assertIn(1,vt.RECENT)
+        self.assertIn(1,vt.LAST_REPORT)
+        self.server_api(T+202,"DELETE","")
+        with patch.object(vt,"tg_send") as send:
+            vt.flush_recovered()
+            send.assert_not_called()
+        self.assertNotIn(1,vt.RECENT)
+        self.assertNotIn(1,vt.LAST_REPORT)
+
+    def test_long_status_messages_keep_all_nodes(self):
+        """离线与恢复消息按完整节点拆分，含 emoji 的长名称也不被截断。"""
+        names = [f"{n:03d}-" + "🐧"*60 for n in range(60)]
+        tokens = [secrets.token_urlsafe(24) for _ in names]
+        with vt.txn() as db:
+            db.executemany("""INSERT INTO servers(name,token,created_at,last_seen,alive_state)
+                              VALUES(?,?,?,?,'online')""", [(n,t,T,T) for n,t in zip(names,tokens)])
+        with patch.object(vt,"tg_send") as send:
+            vt.check_alive(T+200)
+            offline = [call.args[0] for call in send.call_args_list]
+            send.reset_mock()
+            with patch.object(vt.time,"time",return_value=T+201):
+                for token in tokens:
+                    self.assertEqual(vt.handle_report(token,{})[0],200)
+            vt.flush_recovered()
+            online = [call.args[0] for call in send.call_args_list]
+        for messages in (offline,online):
+            self.assertGreater(len(messages),1)
+            for i, text in enumerate(messages,1):
+                self.assertLessEqual(len(text.encode("utf-16-le"))//2,4096)
+                self.assertIn(f"（{i}/{len(messages)}）",text)
+            actual = [line.split("（",1)[0][2:] for msg in messages for line in msg.splitlines()[1:]]
+            self.assertCountEqual(actual,names)
 
     def test_retry_interval(self):
         a = [1,T,T+3,12,0]

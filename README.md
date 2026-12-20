@@ -25,7 +25,7 @@
 **本地压缩包**　如果 `agent_pin.json` 中有 `"local_only": true`，请使用同一压缩包中的面板和 Agent。下方的 GitHub 下载命令和 `update.sh` 只适用于已发布版本。
 
 - 升级已有面板时，在解压后的项目目录运行 `sh install_panel.sh`，沿用原设置。首次部署则按第 1 节配置域名等参数。
-- 在需要查看挂载盘的 VPS 上，将包中的 `install.sh` 和 `agent.sh` 放到 `/root/`。已有 Agent 可用 root 执行 `cd /root && sh ./install.sh --agent-file ./agent.sh --upgrade`，保留原配置。新接入的 VPS 使用面板“新增服务器”生成的本地安装命令。
+- 面板升级成功后，将包中的 `install.sh` 和 `agent.sh` 放到目标 VPS 的 `/root/`。已有 Agent 可用 root 执行 `cd /root && sh ./install.sh --agent-file ./agent.sh --upgrade`，保留原配置。新接入的 VPS 使用面板“新增服务器”生成的本地安装命令。
 
 ### 1. 部署面板
 
@@ -36,13 +36,13 @@ git clone https://github.com/Ronin52658/vps-traffic.git && cd vps-traffic
 sh install_panel.sh --domain traffic.example.com --port 8080
 ```
 
-结束后会打印随机生成的登录密码。想自己设密码，加 `--ask-password`（至少 8 位，不会留在 shell 历史里）。
+首次安装成功后会打印随机生成的登录密码。想自己设密码，加 `--ask-password`（至少 8 位，不会留在 shell 历史里）。安装前会检查端口、监听地址、代理网段和时区。系统缺少时区数据时请先安装 `tzdata`。面板和 Agent 安装脚本都会检查服务状态，重启失败或检查时服务未处于 `active` 状态会返回非零退出码并显示最近日志。
 
 | 参数 | 说明 |
 |---|---|
 | `--domain` | 面板域名，首次安装必填 |
 | `--port` | 监听端口，默认 8080 |
-| `--listen` | 监听地址，默认 `0.0.0.0`（Docker 里的 NPM 需要能连到） |
+| `--listen` | IPv4 或 IPv6 地址，如 `127.0.0.1`、`::1`，默认 `0.0.0.0`（Docker 里的 NPM 需要能连到） |
 | `--proxy` | 信任的反代地址（逗号分隔的 IP 或网段），默认 `127.0.0.1,::1,172.16.0.0/12` |
 | `--cloudflare on\|off` | 域名开了 Cloudflare 代理（橙色云朵）时必须 `on` |
 | `--tz` | 时区，默认 `Asia/Shanghai`，所有重置点按这个时区的 0 点计算 |
@@ -63,18 +63,18 @@ sh install_panel.sh --domain traffic.example.com --port 8080
 
 ### 3. 加入 VPS
 
-面板首页“设置”→“新增服务器”，复制生成的三行命令，在 VPS 上以 root 运行：
+面板首页“设置”→“新增服务器”，复制生成的完整命令，在对应 VPS 上以 root 运行。已发布版的直连命令示例如下。下载、校验或安装失败时会保留错误码并清理临时文件。
 
 ```sh
-if command -v curl >/dev/null; then curl -fsSL --proto '=https' -o /root/vps-traffic-install.sh <地址>; else wget -q --https-only -O /root/vps-traffic-install.sh <地址>; fi &&
-echo "<install.sh 的 SHA256>  /root/vps-traffic-install.sh" | sha256sum -c - && sh /root/vps-traffic-install.sh --ref <提交> --server 'https://traffic.example.com' --token <TOKEN> --interval 3
-rm -f /root/vps-traffic-install.sh
+( f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; if command -v curl >/dev/null; then curl -fsSL --proto '=https' --connect-timeout 5 -m 20 -o "$f" <地址>; else wget -q --https-only -T 15 -t 1 -O "$f" <地址>; fi &&
+echo "<install.sh 的 SHA256>  $f" | sha256sum -c - && sh "$f" --ref <提交> --server 'https://traffic.example.com' --token <TOKEN> --interval 3
+)
 ```
 
 - 命令固定在 `agent_pin.json` 指定的提交，仓库之后再改，同一条命令装出来的仍是同一份代码。
 - 双层校验：命令先校验 install.sh，install.sh 再校验 agent.sh（哈希写在 install.sh 里），任一不一致都中止，不改动 VPS。
 - 可选参数加在第二行末尾：`--iface eth0` 指定网卡（默认按默认路由自动检测）。
-- 卸载：`sh /root/vps-traffic-install.sh --uninstall`（第二行末尾的参数换成 `--uninstall`）。
+- 卸载时在 VPS 上使用随包脚本 `sh ./install.sh --uninstall`。这会删除该 VPS 上的 Agent 配置和本地待上报数据。
 
 **VPS 连不上 GitHub**：服务器“设置”里安装命令下方展开“VPS 连不上 GitHub？”，面板会生成两种装法：
 
@@ -178,6 +178,7 @@ cd vps-traffic && git pull && sh install_panel.sh
 
 - **任务视图**：添加目标（ICMP 或 TCP、IP / 域名、端口、间隔 30–300 秒），勾选由哪些服务器测。
 - **服务器视图**：按服务器勾选要测哪些目标。
+- 在同一页面内连续勾选或调整任务顺序时，面板按顺序保存每份列表，合并等待中的操作，保留最后一次选择。保存失败后会重新读取服务器上的设置。
 - 详情页“延迟”可查看 1 小时到 30 天或自定义区间。当前延迟取区间内最近有记录的一分钟，丢包率和抖动按整个区间统计。没有有效发包记录时不计算丢包率。自定义时间按面板时区解析，夏令时跳过的时间无法提交，重复时取第一次。
 - ICMP 每轮发 5 个包，TCP 每轮连 3 次，只量建连时间，超过 2 秒算丢失。新版 Agent 的抖动取本轮相邻成功回复的延迟差绝对值的平均值，不足两次时记 0。旧版 ICMP 使用 ping 汇总的标准差，历史数据保留原值。
 - 新版 Agent 按目标和探测完成秒标记结果。面板按节点、目标和完成秒去重，按探测分钟统计，保留 30 天。请同步 VPS 与面板时钟，超过保留期或比面板快 5 分钟以上的结果会被忽略。旧版六字段结果仍按接收时间统计。有流量序号时面板可识别重发批次中相同的延迟队列前缀，缺少序号或队列被截断时无法保证去重。
@@ -204,7 +205,7 @@ VT_TG_CHAT=聊天ID
 
 - **流量提醒**：用量到 80%、95%、100% 各提醒一次；周期中途调高额度后按新额度重新计算。
   - 面板在上报数据成功提交后才更新实时曲线、触发流量提醒和登记恢复上线消息。Telegram 发送失败不会撤销已入账的流量，也不会自动补发通知。
-- **离线 / 上线通知**：“设置”→“离线通知”。超过设定时间（默认 3 分钟，1–60 分钟可调）没上报算离线，恢复时附带离线时长；多台同时变化合并成一条。
+- **离线 / 上线通知**：“设置”→“离线通知”。超过设定时间（默认 3 分钟，1–60 分钟可调）没上报算离线，恢复时附带离线时长。多台同时变化时合并发送，长消息按节点分段并标注页码。发送恢复通知前会再次核对当前名称、在线状态和通知开关，跳过已删除的节点。
   - 判定时间至少为实时、空闲和该节点上次下发间隔三者中最长的一个乘以 2 再加 30 秒。缩短间隔后，仍在等待的节点下次上报才会使用新间隔。
   - 面板刚重启的几分钟内不判定离线。
   - 单台服务器可以在它的“设置”分页里关掉通知。
@@ -302,6 +303,10 @@ Agent 在发送前将样本和网卡计数一起保存，收到成功确认后�
 
 带采样时间的 Agent 上报时，实时和历史平均速率按有效样本的总字节数除以总采样秒数计算。面板用原始采样时长判断是否超过一小时，再限制入账时间。无有效时长的样本仍计入流量，但不参与速率和峰值计算。缺测速率显示为“—”，有效采样期间无流量显示为 0 B/s。旧版 Agent 继续使用上报间隔。
 
+单条样本任一方向超过 50 TiB 时，Agent 会分批补报。可按整秒拆分的样本按时长比例分配字节，无法确定速率的样本按结束时间入账。网卡短暂读不到计数时保留上次有效基准。首次 CPU 采样没有可供比较的基准，按缺测处理。
+
+流量账单按采样时间分摊。历史监控图按面板收到上报的分钟记录速率和系统指标，多分钟的补报可能合并在一个点上。
+
 ## 本地回归测试
 
 在仓库根目录执行以下命令。测试使用临时数据和模拟请求，不需要启动面板。
@@ -309,6 +314,8 @@ Agent 在发送前将样本和网卡计数一起保存，收到成功确认后�
 ```sh
 python3 tests/test_panel.py
 python3 tests/test_report_commit.py
+python3 tests/test_agent_integration.py
+python3 tests/test_installers.py
 node tests/check_ui.cjs
 node tests/check_refresh.cjs
 node tests/check_demo.cjs
