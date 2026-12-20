@@ -170,6 +170,39 @@ class PanelTests(unittest.TestCase):
             series = vt.metrics_series(db, 1, "live", T + 60)
         self.assertNotIn(95, [p["cpu"] for p in series])
 
+    def test_restore_interval_visible_before_pruning(self):
+        """替换库、释放锁后立即到来的上报，应读取备份中的间隔。"""
+        self.report(T)
+        saved = vt.export_backup()
+        vt.set_intervals(300, 300)
+        observed = []
+
+        def during_prune():
+            observed.append(self.report(T+3)["interval"])
+
+        with patch.object(vt, "prune_safety_copies", side_effect=during_prune):
+            vt.restore_backup(saved)
+        self.assertEqual(observed, [3])
+        self.assertFalse(self.summary(T+200)["online"])
+
+    def test_recent_points_after_clock_rollback(self):
+        """面板时钟回拨时只移除实时曲线已失效的后缀，累计用量照常记账。"""
+        for i, seconds in enumerate((90, 500, 503, 100, 103), 1):
+            self.report(T+seconds, 10, sys={"cpu": i})
+        with vt.txn() as db:
+            series = vt.metrics_series(db, 1, "live", T+103)
+        self.assertEqual([(p["ts"]-T, p["cpu"]) for p in series], [(90,1), (100,4), (103,5)])
+        self.assertEqual(self.summary(T+103)["cycle"]["rx"], 50)
+
+    def test_restore_prune_error_does_not_report_failure(self):
+        """清理旧快照时目录暂时无法读取，不能把已生效的还原报告成失败。"""
+        saved = vt.export_backup()
+        vt.set_intervals(300, 300)
+        with patch.object(vt.os, "listdir", side_effect=OSError("unavailable")), patch("builtins.print"):
+            result = vt.restore_backup(saved)
+        self.assertTrue(result["safety_copy"])
+        self.assertEqual(self.report(T+3)["interval"], 3)
+
     def test_07_restore_failure(self):
         """模拟还原过程中的 SQLite 写入错误，原库应仍可直接使用"""
         self.report(T, 100)

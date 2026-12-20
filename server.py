@@ -428,16 +428,25 @@ def _clamp(v, default):
         return default
 
 
-def load_interval():
+def interval_settings(conn):
+    try:
+        after = min(3600, max(60, int(get_setting(conn, "offline_after") or DEFAULT_OFFLINE_AFTER)))
+    except (TypeError, ValueError):
+        after = DEFAULT_OFFLINE_AFTER
+    return (_clamp(get_setting(conn, "interval"), DEFAULT_INTERVAL),
+            _clamp(get_setting(conn, "idle_interval"), DEFAULT_IDLE),
+            after, get_setting(conn, "offline_notify") != "0")
+
+
+def publish_intervals(settings):
+    """提交后在数据库锁内切换，防止下一次上报读到旧间隔。"""
     global REPORT_INTERVAL, IDLE_INTERVAL, OFFLINE_AFTER, OFFLINE_NOTIFY
+    REPORT_INTERVAL, IDLE_INTERVAL, OFFLINE_AFTER, OFFLINE_NOTIFY = settings
+
+
+def load_interval():
     with txn() as conn:
-        REPORT_INTERVAL = _clamp(get_setting(conn, "interval"), DEFAULT_INTERVAL)
-        IDLE_INTERVAL = _clamp(get_setting(conn, "idle_interval"), DEFAULT_IDLE)
-        try:
-            OFFLINE_AFTER = min(3600, max(60, int(get_setting(conn, "offline_after") or DEFAULT_OFFLINE_AFTER)))
-        except ValueError:
-            OFFLINE_AFTER = DEFAULT_OFFLINE_AFTER
-        OFFLINE_NOTIFY = get_setting(conn, "offline_notify") != "0"
+        publish_intervals(interval_settings(conn))
 
 
 def offline_after(last_interval=0):
@@ -514,10 +523,11 @@ def save_settings(changes):
         if enabled not in (True, False, 0, 1, "0", "1"):
             raise ValueError("通知开关无效")
         vals["offline_notify"] = "1" if enabled in (True, 1, "1") else "0"
-    with txn() as conn:
+    after_commit = []
+    with txn(after_commit) as conn:
         for key, value in vals.items():
             set_setting(conn, key, value)
-    load_interval()
+        after_commit.append(partial(publish_intervals, interval_settings(conn)))
 
 
 def current_interval():
@@ -894,7 +904,11 @@ def forget_server(sid):
 def publish_sample(sid, timestamp, point):
     LAST_REPORT[sid] = timestamp
     if point is not None:
-        RECENT[sid].append(point)
+        # 时钟回拨后，实时图的首尾必须仍是最早和最晚时间，不修改已入账的历史。
+        points = RECENT[sid]
+        while points and points[-1]["ts"] > point["ts"]:
+            points.pop()
+        points.append(point)
 
 
 def _num(v, lo=0.0, hi=1e18):
@@ -2057,6 +2071,7 @@ def restore_backup(upload_path):
                 stage.commit()
                 if stage.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
                     raise ValueError("还原后的数据库完整性检查未通过")
+                settings = interval_settings(stage)
                 live = db()
                 try:
                     copy_db(live, safety)
@@ -2067,6 +2082,7 @@ def restore_backup(upload_path):
                 RECENT.clear()
                 LAST_REPORT.clear()
                 _RECOVERED.clear()
+                publish_intervals(settings)
             finally:
                 stage.close()
     finally:
@@ -2075,8 +2091,11 @@ def restore_backup(upload_path):
                 os.remove(path + suffix)
             except OSError:
                 pass
-    prune_safety_copies()
-    load_interval()
+    try:
+        prune_safety_copies()
+    except OSError as exc:
+        # 数据已还原，旧快照在下次还原时再清理。
+        print(f"[restore] 清理旧快照失败：{exc}")
     stats["safety_copy"] = os.path.basename(safety)
     return stats
 
@@ -2444,49 +2463,62 @@ class Handler(BaseHTTPRequestHandler):
     def notify_meta(self):
         return {"offline_notify": OFFLINE_NOTIFY, "offline_after": OFFLINE_AFTER, "offline_effective": offline_after()}
 
+    # 管理接口在事务外读写请求和响应，避免慢连接占住数据库锁，或提交失败时已返回成功。
     def api_groups(self, method, path):
         """分组：首页按分组切换查看；一台服务器可以属于多个分组"""
+        body = self.read_json() if method in ("POST", "PUT") else None
+        code, result = Handler._group_result(method, path, body)
+        return self.send_json(code, result)
+
+    @staticmethod
+    def _group_result(method, path, body):
         if path == "/api/groups" and method == "GET":
             with txn() as conn:
-                return self.send_json(200, list_groups(conn))
+                return 200, list_groups(conn)
         if path == "/api/groups" and method == "POST":
-            name, ids = clean_group_input(self.read_json())
+            name, ids = clean_group_input(body)
             with txn() as conn:
                 if conn.execute("SELECT COUNT(*) FROM server_groups").fetchone()[0] >= MAX_GROUPS:
                     raise ValueError(f"最多 {MAX_GROUPS} 个分组")
                 cur = conn.execute("INSERT INTO server_groups(name, sort) VALUES(?, (SELECT COALESCE(MAX(sort),0)+1 FROM server_groups))", (name,))
                 set_group_members(conn, cur.lastrowid, ids)
-                return self.send_json(200, {"id": cur.lastrowid})
+                return 200, {"id": cur.lastrowid}
         if path == "/api/groups/order" and method == "POST":
-            ids = self.read_json().get("ids")
+            ids = body.get("ids")
             if not isinstance(ids, list) or len(ids) > MAX_GROUPS * 2 or not all(type(i) is int and 0 < i < 2 ** 62 for i in ids):
                 raise ValueError("排序数据无效")
             with txn() as conn:
                 for n, gid in enumerate(ids):
                     conn.execute("UPDATE server_groups SET sort=? WHERE id=?", (n, gid))
-            return self.send_json(200, {"ok": True})
+            return 200, {"ok": True}
         m = ROUTE_GRP.match(path)
         if m and method in ("PUT", "DELETE"):
             gid = int(m.group(1))
             with txn() as conn:
                 if not conn.execute("SELECT 1 FROM server_groups WHERE id=?", (gid,)).fetchone():
-                    return self.send_json(404, {"error": "分组不存在"})
+                    return 404, {"error": "分组不存在"}
                 if method == "DELETE":
                     conn.execute("DELETE FROM server_groups WHERE id=?", (gid,))   # 只删分组，服务器不受影响
-                    return self.send_json(200, {"ok": True})
-                name, ids = clean_group_input(self.read_json())
+                    return 200, {"ok": True}
+                name, ids = clean_group_input(body)
                 conn.execute("UPDATE server_groups SET name=? WHERE id=?", (name, gid))
                 set_group_members(conn, gid, ids)
-            return self.send_json(200, {"ok": True})
-        return self.send_json(404, {"error": "not found"})
+            return 200, {"ok": True}
+        return 404, {"error": "not found"}
 
     def api_latency(self, method, path, now):
         """延迟监测任务管理：任务视图（每个目标选哪些服务器）和服务器视图（每台服务器测哪些目标）"""
+        body = self.read_json() if method in ("POST", "PUT") else None
+        code, result = Handler._latency_result(method, path, now, body)
+        return self.send_json(code, result)
+
+    @staticmethod
+    def _latency_result(method, path, now, body):
         if path == "/api/latency" and method == "GET":
             with txn() as conn:
-                return self.send_json(200, {"tasks": latency_tasks(conn), "intervals": LATENCY_INTERVALS})
+                return 200, {"tasks": latency_tasks(conn), "intervals": LATENCY_INTERVALS}
         if path == "/api/latency" and method == "POST":
-            f, ids = clean_latency_input(self.read_json())
+            f, ids = clean_latency_input(body)
             with txn() as conn:
                 if conn.execute("SELECT COUNT(*) FROM latency_tasks").fetchone()[0] >= MAX_LATENCY_TASKS:
                     raise ValueError(f"最多 {MAX_LATENCY_TASKS} 个测试目标")
@@ -2494,39 +2526,39 @@ class Handler(BaseHTTPRequestHandler):
                                       VALUES(?,?,?,?,?,(SELECT COALESCE(MAX(sort),0)+1 FROM latency_tasks),?)""",
                                    (f["name"], f["kind"], f["host"], f["port"], f["interval"], now))
                 set_task_servers(conn, cur.lastrowid, ids)
-                return self.send_json(200, {"id": cur.lastrowid})
+                return 200, {"id": cur.lastrowid}
         if path == "/api/latency/order" and method == "POST":
-            ids = self.read_json().get("ids")
+            ids = body.get("ids")
             if (not isinstance(ids, list) or len(ids) > MAX_LATENCY_TASKS * 2
                     or not all(type(i) is int and 0 < i < 2 ** 62 for i in ids)):
                 raise ValueError("排序数据无效")
             with txn() as conn:
                 for n, tid in enumerate(ids):
                     conn.execute("UPDATE latency_tasks SET sort=? WHERE id=?", (n, tid))
-            return self.send_json(200, {"ok": True})
+            return 200, {"ok": True}
         m = ROUTE_LAT_SRV.match(path)
         if m and method == "PUT":
             sid = int(m.group(1))
-            ids = self.read_json().get("tasks")
+            ids = body.get("tasks")
             if not isinstance(ids, list) or not all(type(i) is int and 0 < i < 2 ** 62 for i in ids):
                 raise ValueError("任务列表无效")
             with txn() as conn:
                 if not conn.execute("SELECT 1 FROM servers WHERE id=?", (sid,)).fetchone():
-                    return self.send_json(404, {"error": "服务器不存在"})
+                    return 404, {"error": "服务器不存在"}
                 conn.execute("DELETE FROM latency_targets WHERE server_id=?", (sid,))
                 conn.executemany("INSERT OR IGNORE INTO latency_targets(task_id, server_id) SELECT id, ? FROM latency_tasks WHERE id=?",
                                  [(sid, t) for t in set(ids)])
-            return self.send_json(200, {"ok": True})
+            return 200, {"ok": True}
         m = ROUTE_LAT.match(path)
         if m and method in ("PUT", "DELETE"):
             tid = int(m.group(1))
             with txn() as conn:
                 if not conn.execute("SELECT 1 FROM latency_tasks WHERE id=?", (tid,)).fetchone():
-                    return self.send_json(404, {"error": "测试目标不存在"})
+                    return 404, {"error": "测试目标不存在"}
                 if method == "DELETE":
                     conn.execute("DELETE FROM latency_tasks WHERE id=?", (tid,))   # 历史数据随之删除
-                    return self.send_json(200, {"ok": True})
-                f, ids = clean_latency_input(self.read_json())
+                    return 200, {"ok": True}
+                f, ids = clean_latency_input(body)
                 old = conn.execute("SELECT * FROM latency_tasks WHERE id=?", (tid,)).fetchone()
                 values = (f["name"], f["kind"], f["host"], f["port"], f["interval"])
                 if (old["kind"], old["host"], old["port"]) != values[1:4]:
@@ -2538,8 +2570,8 @@ class Handler(BaseHTTPRequestHandler):
                     conn.execute("UPDATE latency_tasks SET name=?,kind=?,host=?,port=?,interval=? WHERE id=?",
                                  (*values, tid))
                 set_task_servers(conn, tid, ids)
-            return self.send_json(200, {"ok": True, "id": tid})
-        return self.send_json(404, {"error": "not found"})
+            return 200, {"ok": True, "id": tid}
+        return 404, {"error": "not found"}
 
     def send_manifest(self):
         """添加到主屏幕用的应用清单，名称跟随面板“设置”里的名称"""
@@ -2637,13 +2669,18 @@ class Handler(BaseHTTPRequestHandler):
                 for n, sid in enumerate(ids):
                     conn.execute("UPDATE servers SET sort=? WHERE id=?", (n, sid))
             return self.send_json(200, {"ok": True})
+        body = self.read_json() if method == "PUT" or (method == "POST" and path == "/api/servers") else None
+        code, result = Handler._server_result(method, path, qs, now, body)
+        return self.send_json(code, result)
+
+    @staticmethod
+    def _server_result(method, path, qs, now, b):
         if path == "/api/servers":
             if method == "GET":
                 with txn() as conn:
                     rows = conn.execute("SELECT * FROM servers ORDER BY sort, id").fetchall()
-                    return self.send_json(200, [server_summary(conn, r, now) for r in rows])
+                    return 200, [server_summary(conn, r, now) for r in rows]
             if method == "POST":
-                b = self.read_json()
                 f = clean_server_input(b)
                 if "groups" in b and not (isinstance(b["groups"], list) and all(type(i) is int and 0 < i < 2 ** 62 for i in b["groups"])):
                     raise ValueError("分组列表无效")
@@ -2663,22 +2700,21 @@ class Handler(BaseHTTPRequestHandler):
                     ensure_cycle(conn, srv, now)
                     if b.get("groups"):
                         set_server_groups(conn, srv["id"], b["groups"])
-                    return self.send_json(200, {"id": srv["id"], "token": token})
+                    return 200, {"id": srv["id"], "token": token}
         m = ROUTE_SRV.match(path)
         if not m:
-            return self.send_json(404, {"error": "not found"})
+            return 404, {"error": "not found"}
         sid, sub = int(m.group(1)), m.group(2)
         after_commit = []
         with txn(after_commit) as conn:
             srv = conn.execute("SELECT * FROM servers WHERE id=?", (sid,)).fetchone()
             if srv is None:
-                return self.send_json(404, {"error": "服务器不存在"})
+                return 404, {"error": "服务器不存在"}
             if sub is None and method == "GET":
                 d = server_summary(conn, srv, now)
                 d["token"] = srv["token"]
-                return self.send_json(200, d)
+                return 200, d
             if sub is None and method == "PUT":
-                b = self.read_json()
                 f = clean_server_input(b, partial=True)
                 if f:
                     # 已到期的周期沿用旧规则结算，新规则只从当前周期生效。
@@ -2688,45 +2724,45 @@ class Handler(BaseHTTPRequestHandler):
                     apply_rule_change(conn, cyc, now)
                 if "groups" in b:
                     set_server_groups(conn, sid, b["groups"])
-                return self.send_json(200, {"ok": True})
+                return 200, {"ok": True}
             if sub is None and method == "DELETE":
                 conn.execute("DELETE FROM servers WHERE id=?", (sid,))
                 after_commit.append(partial(forget_server, sid))
-                return self.send_json(200, {"ok": True})
+                return 200, {"ok": True}
             if sub == "daily" and method == "GET":
-                return self.send_json(200, daily_stats(conn, sid, *parse_range(qs, now)))
+                return 200, daily_stats(conn, sid, *parse_range(qs, now))
             if sub == "latency" and method == "GET":
-                return self.send_json(200, latency_series(conn, sid, qs, now))
+                return 200, latency_series(conn, sid, qs, now)
             if sub == "metrics" and method == "GET":
-                return self.send_json(200, metrics_series(conn, sid, qs.get("range", ["live"])[0], now))
+                return 200, metrics_series(conn, sid, qs.get("range", ["live"])[0], now)
             if sub == "hourly" and method == "GET":
                 day = qs.get("date", [datetime.fromtimestamp(now, TZ).date().isoformat()])[0]
-                return self.send_json(200, hourly_stats(conn, sid, day))
+                return 200, hourly_stats(conn, sid, day)
             if sub == "cycles" and method == "GET":
                 ensure_cycle(conn, srv, now)
                 rows = conn.execute("SELECT * FROM cycles WHERE server_id=? ORDER BY start_ts DESC, id DESC",
                                     (sid,)).fetchall()
-                return self.send_json(200, [{
+                return 200, [{
                     "id": r["id"], "start": r["start_ts"], "end": r["end_ts"], "rx": r["rx"], "tx": r["tx"],
                     "used": billed(r["rx"], r["tx"], r["billing"]), "quota_gb": r["quota_gb"],
                     "billing": r["billing"], "closed": bool(r["closed"]), "closed_at": r["closed_at"],
-                    "reason": r["closed_reason"]} for r in rows])
+                    "reason": r["closed_reason"]} for r in rows]
             if sub == "reset" and method == "POST":
                 cyc = ensure_cycle(conn, srv, now)
                 if now < cyc["start_ts"]:
                     raise ValueError("当前时间早于周期起点，请先检查面板主机时间")
                 if now == cyc["start_ts"] and not (cyc["rx"] or cyc["tx"]):
                     # 恰逢自动换期，或同秒重复点击。空周期已满足重置要求。
-                    return self.send_json(200, {"ok": True})
+                    return 200, {"ok": True}
                 close_cycle(conn, cyc, "manual", now)
                 conn.execute("UPDATE cycles SET end_ts=? WHERE id=?", (now, cyc["id"]))
                 open_cycle(conn, srv, now)
-                return self.send_json(200, {"ok": True})
+                return 200, {"ok": True}
             if sub == "token" and method == "POST":
                 token = secrets.token_urlsafe(24)
                 conn.execute("UPDATE servers SET token=? WHERE id=?", (token, sid))
-                return self.send_json(200, {"token": token})
-        return self.send_json(405, {"error": "method not allowed"})
+                return 200, {"token": token}
+        return 405, {"error": "method not allowed"}
 
 
 class LimitedServer(ThreadingHTTPServer):

@@ -47,6 +47,57 @@ test("刷新中关闭详情，新列表不能被迟到的旧列表覆盖",async(
   assert.equal(run("SERVERS[0].name"),"after");
 });
 
+function groupedDashboard() {
+  const dashboard = setup();
+  const {run,get} = dashboard;
+  get("#groupBar").dataset = {};
+  run(`updateAtlas = renderGroupMgr = renderOrder = () => {};
+    SERVERS = [1,2].map(id=>({id,name:"node"+id,online:true,cycle:{used:0,rx:0,tx:0},
+      billing:"sum",today:{rx:0,tx:0},rate_rx:id*1024,rate_tx:0}));
+    GROUP=7; metricSort="bandwidth";`);
+  return dashboard;
+}
+
+test("首次读取分组失败时列表和趋势都显示全部，恢复后重用已选分组",async()=>{
+  const {run,queue,get} = groupedDashboard();
+  const pending = run("loadGroups()");
+  queue.shift().reject(new Error("offline"));
+  await pending;
+  run("renderList()");
+  assert.match(get("#list").innerHTML,/data-id="2".*data-id="1"/s);
+  assert.equal(get("#scope").textContent,"全部服务器");
+  const all = queue.shift();
+  assert.equal(all.path,"/api/trend?group=0&hours=1");
+  const retry = run("loadGroups()");
+  queue.shift().resolve([{id:7,name:"亚洲",servers:[1]}]);
+  await retry;
+  assert.equal(get("#scope").textContent,"亚洲");
+  assert.doesNotMatch(get("#list").innerHTML,/data-id="2"/);
+  assert.equal(queue[0].path,"/api/trend?group=7&hours=1");
+  all.resolve({points:[]});
+  await nextTurn();
+  assert.equal(run("trendData"),null);
+});
+
+test("同步分组后即使服务器轮询失败，排名和汇总也只显示新成员",async()=>{
+  const {run,queue,get} = groupedDashboard();
+  run('GROUPS=[{id:7,name:"原组",servers:[1]}]; renderList()');
+  queue.shift().resolve({points:[]});
+  await nextTurn();
+  const update = run("loadGroups()");
+  queue.shift().resolve([{id:7,name:"新组",servers:[2]}]);
+  await update;
+  const poll = run("refresh(true)");
+  queue.find(q=>q.path==="/api/servers").reject(new Error("offline"));
+  await poll;
+  assert.match(get("#groupBar").innerHTML,/新组/);
+  assert.match(get("#list").innerHTML,/data-id="2"/);
+  assert.doesNotMatch(get("#list").innerHTML,/data-id="1"/);
+  assert.equal(get("#scope").textContent,"新组");
+  assert.match(get("#bandTile").innerHTML,/2\.00 KB\/s/);
+  assert.equal(queue[0].path,"/api/trend?group=7&hours=1");
+});
+
 for(const type of ["汇总","单台"]) {
   test(type+"区间查询应保留最后选择的日期",async()=>{
     const {run,queue,get,query} = setup();

@@ -930,9 +930,14 @@ async function loadGroups() {
   try { groups = await api("/api/groups"); } catch (e) { return; }
   await waitForListIdle();
   if (groupSaving || cancelOrderDrag || revision !== groupRevision) return;
+  const previous = curGroup(), count = GROUPS.length;
   GROUPS = groups;
-  if (GROUP && !curGroup()) GROUP = 0;
-  keepVisibleServer(renderGroupBar);
+  const active = curGroup();
+  if (!active) GROUP = 0;
+  // 分组和节点是两次请求。节点请求即使迟到或失败，也应立即按新分组筛选现有数据。
+  const changed = count !== groups.length || previous?.name !== active?.name ||
+    previous?.servers.join() !== active?.servers.join();
+  keepVisibleServer(overviewKey && changed ? renderList : renderGroupBar);
   if ($("#groupOrder") && !GEDIT) renderGroupMgr();
 }
 function renderGroupBar() {
@@ -1223,7 +1228,7 @@ function renderCluster(sv, on, cpu) {
 }
 function renderTiles() {
   const sv = visibleServers(), on = sv.filter(s=>s.online), off = sv.length - on.length;
-  const key = [GROUP,...sv.map(s=>s.id).sort((a,b)=>a-b)].join(":");
+  const key = [curGroup()?.id || 0,...sv.map(s=>s.id).sort((a,b)=>a-b)].join(":");
   if (key !== overviewKey) { recentStatus = []; trendData = null; overviewKey = key; }
   const sum = (list, fn) => list.reduce((r,s)=>{
     const value = fn(s);
@@ -1287,7 +1292,9 @@ function renderTiles() {
 // 趋势使用面板存储的分钟数据。切换分组、时段时丢弃上一请求的结果。
 let trendHours = 1, trendKey = "", trendAt = 0, trendSeq = 0;
 async function loadTrend() {
-  const key = [GROUP, trendHours, ...visibleServers().map(s=>s.id).sort((a,b)=>a-b)].join(":");
+  // 分组列表尚未加载成功时，卡片和趋势都显示全部节点，保留浏览器记住的分组供重试。
+  const group = curGroup()?.id || 0;
+  const key = [group, trendHours, ...visibleServers().map(s=>s.id).sort((a,b)=>a-b)].join(":");
   if (trendKey === key && Date.now() - trendAt < 60000) return;
   const seq = ++trendSeq, box = $("#plot");
   if (trendKey !== key) {
@@ -1296,7 +1303,7 @@ async function loadTrend() {
   }
   trendKey = key; trendAt = Date.now();
   try {
-    const data = await api(`/api/trend?group=${GROUP}&hours=${trendHours}`);
+    const data = await api(`/api/trend?group=${group}&hours=${trendHours}`);
     await waitForListIdle();
     if (seq === trendSeq) {
       trendData = data;

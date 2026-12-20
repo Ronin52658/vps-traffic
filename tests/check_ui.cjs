@@ -195,7 +195,7 @@ async function checkDashboard() {
   assert.match(element("#list").innerHTML, /没有匹配/);
   run("api=fakeApi;drawTrend=(box,data)=>box.textContent=data");
   const slow = run("loadTrend()");
-  const recent = run("GROUP=9;trendHours=24;loadTrend()");
+  const recent = run('GROUPS=[{id:9,name:"日本",servers:[3]}];GROUP=9;trendHours=24;loadTrend()');
   const first = queue.shift();
   assert.equal(queue[0].path,"/api/trend?group=9&hours=24");
   queue.shift().resolve("new");
