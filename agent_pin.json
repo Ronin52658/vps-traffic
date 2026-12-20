@@ -1,6 +1,5 @@
 {
   "repo": "Ronin52658/vps-traffic",
-  "local_only": true,
   "commit": "1fa04149dc6eba03d1c9a917e5a9582e387157d2",
   "install_sha256": "4ed9dc8c7384909cc2cb55b52186eac5a0566409b5d44ed20cf80754894c0ec7",
   "agent_sha256": "f7638f90594072e0c3438518cea1131f641f5f08a429294c4c5519eaa47213c7"
