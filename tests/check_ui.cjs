@@ -13,6 +13,8 @@ const nodes = new Map();
 function element(id) {
   if (!nodes.has(id)) nodes.set(id, {
     style:{}, classList:{add(){},remove(){}}, querySelectorAll(){return []},
+    focus(options){ ctx.document.activeElement = this; this.preventScroll = options?.preventScroll; },
+    matches(){return false;},
     reset_type:{value:"monthly"},querySelector(){return null}
   });
   return nodes.get(id);
@@ -42,13 +44,23 @@ function reply(server) {
 async function check() {
   const a = {id:1,name:"server-A",cycle:{rx:0,tx:0,used:0},today:{rx:0,tx:0},billing:"sum"};
   const b = {...a,id:2,name:"server-B"};
+  const trigger = element(".server-id");
+  trigger.isConnected = true;
+  trigger.focus();
   const slow = run("openDetail(1)");
+  assert.equal(element("#mainView").inert,true);
+  assert.equal(ctx.document.activeElement,element("#closeBtn"));
+  assert.match(element("#panel").innerHTML,/id="closeBtn"/);
   const pendingA = queue.shift();
   assert.equal(pendingA.path, "/api/servers/1");
   run("closeSheet()");
+  assert.equal(element("#mainView").inert,false);
+  assert.equal(ctx.document.activeElement,trigger);
+  assert.equal(trigger.preventScroll,true);
   const fast = run("openDetail(2)");
   reply(b);
   await fast;
+  assert.equal(ctx.document.activeElement,element("#closeBtn"));
   const settings = run('TAB = "settings"; renderDetail()');
   reply(b);
   await settings;
@@ -178,6 +190,8 @@ function checkNodeCard() {
       {name:"<a>",last:10,last_loss:0,points:[[1,10,0]]},
       {name:"edge",last:null,last_loss:100,points:[[1,null,100]]}]},
     rate_history:[[100,30],[210,28]]})`);
+  assert.match(markup, /<button class="server-id"[^>]*>.*?node<\/span><\/button>.*?class="status"[^>]*>.*?在线/s);
+  assert.doesNotMatch(markup, /class="go"|M6 18 18 6M6 6h12v12/);
   assert.match(markup,/Debian 13 · KVM · x86_64.*A &amp; B.*CPU · 4 核.*负载 0\.00 \/ 1\.24 \/ 2\.00.*Swap 20%.*月度流量.*1\.00 GB \/ ∞/s);
   assert.match(markup,/rate-plot.*<svg class="micro".*data-jump="latency".*10 ms.*丢包 50%.*&lt;a&gt;.*超时.*100%.*TCP 17 · UDP 2 · 101 进程/s);
   assert.doesNotMatch(markup,/到期|data-jump="settings"/);

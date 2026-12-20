@@ -12,7 +12,7 @@ function setup() {
   const get = id => {
     if (!nodes.has(id)) nodes.set(id, {
       value:"", style:{}, classList:{add(){},remove(){},contains(){return false;}},
-      querySelectorAll(){return [];}, querySelector(){return null;}
+      querySelectorAll(){return [];}, querySelector(){return null;}, focus(){}
     });
     return nodes.get(id);
   };

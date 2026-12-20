@@ -1005,7 +1005,7 @@ html[data-skin=sand]{
 .row .specs .icon,.processor .icon,.node-foot .icon{width:1em;height:1em;vertical-align:-.12em;margin-right:6px}
 .compact .resource-box{display:contents}
 .compact .up-extra{display:none}
-.compact .row :is(.processor,.go,.probe,.node-foot,.quota-pct,.quota .v),
+.compact .row :is(.processor,.probe,.node-foot,.quota-pct,.quota .v),
 html .list.compact .row .transfer>.rate-plot{display:none}
 html .list.compact .row .res>div:not(:first-child) .v{display:block;white-space:normal;overflow:visible;line-height:1.3;overflow-wrap:anywhere}
 .compact .row .machine .specs svg{display:none}
@@ -1025,15 +1025,13 @@ html .list.compact .row .res>div:not(:first-child) .v{display:block;white-space:
   container:node / inline-size;gap:0;padding:clamp(10px,.88vw,14px);border-radius:13px;
 }
 [data-skin=sky] .list:not(.compact) .row{--card-tint:#f7f9fc;--bar:#eaf0f6;--tx:#009ebf;--rx:#2764ef}
-.list:not(.compact) .row-head{display:grid;grid-template-columns:minmax(0,1fr) auto auto;column-gap:10px;row-gap:0;align-items:center}
+.list:not(.compact) .row-head{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:10px;row-gap:0;align-items:center}
 .list:not(.compact) .identity{display:contents}
 .list:not(.compact) .server-id{grid-area:1/1}
 .list:not(.compact) .machine{grid-area:2/1/3/-1}
 .list:not(.compact) .name{font-size:clamp(16px,3.65cqw,21px);letter-spacing:-.25px}
 .list:not(.compact) .flag img{width:1.42em;height:1em;border-radius:4px;font-size:clamp(16px,3.65cqw,21px)}
 .list:not(.compact) .status{background:color-mix(in srgb,currentColor 10%,transparent);padding:3px 12px;border-radius:20px;font-size:clamp(12px,2.9cqw,16px)}
-.go{display:grid;place-items:center;width:32px;height:32px;border-radius:50%;background:var(--well);color:var(--muted)}
-.row:hover .go,.row:focus-within .go{background:var(--rx);color:var(--surface)}
 .list:not(.compact) .machine,.processor{font-size:clamp(12px,3cqw,16px);color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .list:not(.compact) .machine{margin-top:1px}
 .list:not(.compact) .load-one{display:none}
@@ -1090,8 +1088,6 @@ html .list:not(.compact) .res>div::before{display:none}
 .node-foot .due{color:var(--danger)}
 .node-foot button:hover{color:var(--rx);text-decoration:underline}
 @container node (max-width:485px){
-  .go{width:25px;height:25px}
-  .go .icon{width:15px;height:15px}
   .list:not(.compact) .status{padding:2px 7px}
   .list:not(.compact) .row-head{column-gap:6px}
   .list:not(.compact) .resource-box .k{display:flex;flex-wrap:wrap}
@@ -1216,7 +1212,7 @@ html .list:not(.compact) .res>div::before{display:none}
 </div>
 
 <div class="sheet" id="sheet">
-  <div class="panel" id="panel" role="dialog" aria-modal="true"></div>
+  <div class="panel" id="panel" role="dialog" aria-modal="true" aria-labelledby="panelTitle"></div>
 </div>
 <div class="toast" id="toast"></div>
 
@@ -1468,7 +1464,6 @@ function card(s) {
         <div class="machine" title="${esc(specs)}"><span class="specs">${osMark(i.os)}${esc(specs)||"暂无系统信息"}</span>${s.agent_outdated ? `<span class="warn" title="${update}">Agent 需更新</span>` : ""}${Number.isFinite(y?.load?.[0]) ? `<span class="load-one" title="1 分钟系统负载">负载 ${y.load[0].toFixed(2)}</span>` : ""}</div>
       </div>
       <span class="status" title="${since}"><i class="led ${s.online ? "on" : ""}"></i>${status}</span>
-      <span class="go" aria-hidden="true">${lineIcon("M6 18 18 6M6 6h12v12")}</span>
     </div>
     <div class="processor" title="${esc(i.cpu_model)}">${lineIcon("M5 5h14v14H5zM9 9h6v6H9zM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3")}${esc(i.cpu_model || "暂无 CPU 型号")}</div>
     <div class="resource-box">
@@ -2321,24 +2316,43 @@ function statWells(items) {
 }
 
 /* ---------- 侧滑面板 ---------- */
-let detailSeq = 0;
+let detailSeq = 0, sheetTrigger = null;
+function setPanel(html, keepTab = false) {
+  const panel = $("#panel");
+  panel.innerHTML = html;
+  panel.scrollTop = 0;
+  const close = $("#closeBtn");
+  close.onclick = closeSheet;
+  const target = keepTab ? panel.querySelector(".tabs .on") : close;
+  (target || close).focus({preventScroll:true});
+}
 function openSheet(html) {
   if (cancelOrderDrag) cancelOrderDrag();
   ++detailSeq;
+  // 面板内切换页面时，保留最初打开它的首页按钮。
+  if (!$("#mainView").inert) sheetTrigger = document.activeElement;
+  $("#mainView").inert = true;
   $("#sheet").classList.add("open"); document.body.style.overflow = "hidden";
-  $("#panel").innerHTML = html; $("#panel").scrollTop = 0;
-  const c = $("#closeBtn"); if (c) c.onclick = closeSheet;
+  setPanel(html);
 }
-function closeSheet() {
+function hideSheet() {
   if (cancelOrderDrag) cancelOrderDrag();
   ++detailSeq;
-  $("#sheet").classList.remove("open"); document.body.style.overflow = ""; CUR = null; refresh();
+  $("#sheet").classList.remove("open"); document.body.style.overflow = ""; CUR = null;
+  $("#mainView").inert = false;
+  const trigger = sheetTrigger;
+  sheetTrigger = null;
+  if (trigger?.isConnected && !$("#mainView").hidden) trigger.focus({preventScroll:true});
 }
-const panelTop = title => `<div class="panel-top"><h2>${title}</h2><button class="btn" id="closeBtn">关闭</button></div>`;
+function closeSheet() {
+  hideSheet();
+  refresh();
+}
+const panelTop = title => `<div class="panel-top"><h2 id="panelTitle">${title}</h2><button class="btn" id="closeBtn">关闭</button></div>`;
 
 async function openDetail(id,tab = "monitor") {
   CUR = id; TAB = tab; MRANGE = "live"; DRANGE = null;
-  openSheet("");
+  openSheet(panelTop("加载中…"));
   await renderDetail();
 }
 
@@ -2380,15 +2394,14 @@ async function renderDetail() {
   try { s = await api(`/api/servers/${id}`); }
   catch (e) { if (current()) { toast(e.message); closeSheet(); } return; }
   if (!current() || s.id !== id) return;
-  $("#panel").innerHTML = `
+  setPanel(`
     ${panelTop(`<span class="led ${s.online ? "on" : ""}"></span>${esc(s.name)} <span class="flag">${flag(s.country)}</span>`)}
     <div id="dHead">${detailHead(s)}</div>
     <div class="seg tabs" role="tablist">
       ${[["monitor","监控"],["latency","延迟"],["daily","每日"],["range","区间"],["cycles","周期"],["settings","设置"]].map(([k,v]) =>
         `<button role="tab" data-tab="${k}" class="${TAB === k ? "on" : ""}">${v}</button>`).join("")}
     </div>
-    <div id="tabBody"></div>`;
-  $("#closeBtn").onclick = closeSheet;
+    <div id="tabBody"></div>`, document.activeElement?.matches("#panel .tabs button"));
   $("#panel").querySelectorAll(".tabs button").forEach(b => b.onclick = () => { TAB = b.dataset.tab; renderDetail(); });
   if (TAB === "monitor") await tabMonitor(s);
   else if (TAB === "latency") await tabLatency();
@@ -3861,10 +3874,8 @@ function showLogin() {
   setMetricSort("");
   $("#search").value = "";
   $("#plot").textContent = "";
-  if (cancelOrderDrag) cancelOrderDrag();
-  ++detailSeq; CUR = null;
   $("#mainView").hidden = true; $("#loginView").hidden = false;
-  $("#sheet").classList.remove("open"); document.body.style.overflow = ""; clearInterval(timer);
+  hideSheet(); clearInterval(timer);
 }
 // 实时刷新：页面可见时按设置的间隔拉取（最快 1 秒）；切到后台或锁屏时暂停，回来立刻刷新
 let ticking = false;
