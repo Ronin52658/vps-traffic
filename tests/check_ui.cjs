@@ -146,6 +146,12 @@ async function checkDashboard() {
   assert.equal(run("quotaText(1.5*GiB,2000)"), "1.50 / 2000 GB");
   const offline = run('card({id:4,name:"test",online:false,peak_rx:12500000,peak_tx:1250000,cycle:{used:0,rx:0,tx:0},quota_gb:100,billing:"sum"})');
   assert.match(offline, /usage-band.*周期流量.*最大带宽.*下行峰值 100 Mbps.*上行峰值 10 Mbps.*transfer/s);
+  const speeds = html => html.split('<div class="transfer">')[1].split("</div>")[0];
+  const online = run('card({id:5,name:"test",online:true,rate_rx:846.5*1024,rate_tx:345.8*1024,cycle:{used:852.7*GiB,rx:605.4*GiB,tx:247.3*GiB},quota_gb:1000,billing:"sum"})');
+  const visible = html => speeds(html).replace(/<[^>]*>/g,"").trim().replace(/\s+/g," ");
+  assert.equal(visible(online),"846.5 KB/s 345.8 KB/s");
+  assert.equal(visible(offline),"— —");
+  assert.match(speeds(online),/title="[^"]*605\.4 GB".*title="[^"]*247\.3 GB"/s);
   assert.equal(run("usedOf(1.5*GiB,2*GiB)"), "1.5 / 2 GB");
   assert.equal(run("usedOf(GiB/2,2*GiB)"), "512MB / 2GB");
   run(`GROUP=0; GROUPS=[]; SERVERS=[{id:3,name:"<Tokyo>",ip6:"2001:db8::7",online:true,rate_rx:1024,

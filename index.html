@@ -89,7 +89,7 @@ label{display:grid;gap:6px;font-size:13px;color:var(--muted);min-width:0}
 .led.on{background:var(--ok)}
 /* 顶栏 */
 header,.brand,.header-tools,.headline,.toolbar,.row-head,.server-id,.live-speed,.transfer,.status{display:flex;align-items:center}
-header,.headline,.toolbar,.row-head,.transfer{justify-content:space-between;gap:12px}
+header,.headline,.toolbar,.row-head{justify-content:space-between;gap:12px}
 header{min-height:80px;border-bottom:1px solid var(--line);margin-bottom:22px;padding:14px 0}
 .brand{gap:12px;min-width:0}
 .brand h1{font-size:22px;line-height:1.3;margin:0;letter-spacing:-.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -308,16 +308,18 @@ em.unit{font:500 13px/1.3 "Segoe UI",sans-serif;color:var(--muted);margin-left:5
 .res>div{min-width:0}
 .res .k{flex-wrap:wrap;gap:0 3px}
 .quota .sub{font-size:11.5px;display:flex;justify-content:space-between;gap:5px;flex-wrap:wrap}
-.transfer{border-top:1px solid var(--line);padding-top:11px;gap:8px;font-size:13px;margin-top:auto}
-.transfer>div{white-space:nowrap}
-.transfer b{font-weight:600}
-.transfer small{font-size:11px;color:var(--muted);margin-left:5px}
-.transfer .icon{margin-right:4px}
+.transfer{border-top:1px solid var(--line);padding-top:7px;margin-top:auto;justify-content:center;font-size:13px;line-height:1.3}
+.transfer b{display:flex;align-items:center;justify-content:center;width:min(50%,128px);white-space:nowrap;font-weight:600}
+.transfer b+b{border-left:1px solid var(--line)}
 .list.compact{grid-template-columns:1fr;gap:8px}
 .compact .row{display:grid;align-items:center;grid-template-columns:minmax(0,.8fr) minmax(0,1.15fr) minmax(286px,1.15fr) auto;gap:24px;padding:13px 18px}
-.compact .row-head,.compact .transfer{flex-direction:column;gap:3px;align-items:flex-start}
+.compact .row-head{flex-direction:column;gap:3px;align-items:flex-start}
 .compact .transfer{border:0;margin:0;padding:0;min-width:126px}
-.compact .machine:not(:has(.warn)),.compact .transfer small{display:none}
+.compact .machine:not(:has(.warn)){display:none}
+@media(min-width:1041px),(min-width:706px) and (max-width:900px){
+  .compact .transfer{flex-direction:column;gap:3px}
+  .compact .transfer b{width:100%;justify-content:flex-start;border:0}
+}
 .compact .identity,.compact .server-id{max-width:100%}
 .compact .res{--resource-gap:12px}
 .compact .quota .sub{font-size:11px}
@@ -519,7 +521,6 @@ html[data-mode="light"] tbody tr:nth-child(even){background:#f3f6fa}
 @media(max-width:1190px){
   .wrap{padding-inline:22px}
   .row{padding:16px;gap:13px}
-  .transfer small{display:block;margin-left:19px}
   .res{--resource-gap:12px}
 }
 @media(max-width:1040px){
@@ -529,8 +530,7 @@ html[data-mode="light"] tbody tr:nth-child(even){background:#f3f6fa}
   .live-speed div{display:block}
   .live-speed strong{display:block}
   .compact .row{grid-template-columns:minmax(0,1fr) minmax(0,1.6fr) minmax(0,1.3fr);gap:16px}
-  .compact .transfer{flex-direction:row;grid-column:1/-1;border-top:1px solid var(--line);padding-top:9px}
-  .compact .transfer small{display:inline}
+  .compact .transfer{grid-column:1/-1;border-top:1px solid var(--line);padding-top:7px}
 }
 @media(max-width:900px){
   .traffic{padding:14px 18px}
@@ -538,7 +538,7 @@ html[data-mode="light"] tbody tr:nth-child(even){background:#f3f6fa}
   .toolbar{margin-top:20px}
   .tools .search input{width:145px}
   .compact .row{grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);gap:10px 22px}
-  .compact .transfer{grid-column:auto;border:0;flex-direction:column;padding:0}
+  .compact .transfer{grid-column:auto;border:0;padding:0}
   .compact .row-head{align-items:center;flex-direction:row}
   .compact .row-head,.compact .transfer{grid-column:1}
   .compact .usage-band,.compact .res{grid-column:2}
@@ -579,12 +579,10 @@ html[data-mode="light"] tbody tr:nth-child(even){background:#f3f6fa}
   .quota .sub>span:first-child{min-width:min(100%,14.5ch)}
   .quick .dash-card{min-height:116px}
   .compact .row{display:flex;gap:7px;padding:12px;align-items:stretch}
-  .compact .res .v,.compact .transfer small{display:none}
-  .compact .transfer{flex-direction:row}
+  .compact .res .v{display:none}
   .compact .quota .mini{height:4px;margin:3px 0}
   .compact .name{font-size:14px}
   .compact .k b{font-size:12px}
-  .transfer small{display:inline}
   .res{--resource-gap:11px}
 }
 @media(max-width:540px){
@@ -613,7 +611,6 @@ html[data-mode="light"] tbody tr:nth-child(even){background:#f3f6fa}
 @media(max-width:400px){
   .wrap{padding-inline:10px}
   .row{padding:13px}
-  .transfer small{display:block;margin-left:19px}
   .res{--resource-gap:7px}
   .usage-band{gap:10px;grid-template-columns:minmax(0,1fr) 98px}
   .peak{padding-left:9px}
@@ -915,8 +912,8 @@ function card(s) {
       ${peakBandwidth(s)}
     </div>
     <div class="transfer">
-      <div title="实时下行 / 本周期下行"><b class="rx">${downIcon}${s.online ? fr(s.rate_rx) : "—"}</b><small>${fb(k.c.rx)}</small></div>
-      <div title="实时上行 / 本周期上行"><b class="tx">${upIcon}${s.online ? fr(s.rate_tx) : "—"}</b><small>${fb(k.c.tx)}</small></div>
+      <b class="rx" title="实时下行 · 本周期已下载 ${fb(k.c.rx)}">${downIcon}${s.online ? fr(s.rate_rx) : "—"}</b>
+      <b class="tx" title="实时上行 · 本周期已上传 ${fb(k.c.tx)}">${upIcon}${s.online ? fr(s.rate_tx) : "—"}</b>
     </div>
   </button>`;
 }
