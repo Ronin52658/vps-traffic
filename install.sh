@@ -12,7 +12,7 @@ set -e
 
 # agent.sh 的 SHA256：agent.sh 每次修改后用 sh tools/pin_agent.sh hash 更新
 REPO="Ronin52658/vps-traffic"
-AGENT_SHA256="166be29f9836e53979eee23cc63d3dea5c7fad37241508703bda25e06ba671a5"
+AGENT_SHA256="2d7a44e72a67c625f18a17addecc55e8f6f3fbcf3a9b536522a21e2f838d5d99"
 
 SERVER="" TOKEN="" IFACE="auto" INTERVAL=3 UNINSTALL=0 REF="" AGENT_FILE="" MIRROR="" UPGRADE=0
 while [ $# -gt 0 ]; do
@@ -98,10 +98,12 @@ if [ "$GOT" != "$AGENT_SHA256" ]; then
 fi
 echo "agent.sh 校验通过（$SRC_DESC）"
 
-# 旧版以 root 运行时留下的状态目录：先停掉旧 Agent 再删除，交给 systemd 重建（只损失几秒的计数）
-if [ -d /var/lib/vps-traffic ] && [ ! -L /var/lib/vps-traffic ]; then
-  systemctl stop vps-traffic-agent 2>/dev/null || true
-  rm -rf /var/lib/vps-traffic
+# 从旧版切到 DynamicUser 时，让 systemd 在重启时迁移 StateDirectory。
+# 旧目录可能存有断网期间的待上报流量。两份数据冲突时先停止安装，保留原服务。
+if [ -d /var/lib/vps-traffic ] && [ ! -L /var/lib/vps-traffic ] &&
+   [ -e /var/lib/private/vps-traffic ]; then
+  echo "新旧状态目录同时存在，请先备份并核对 /var/lib/vps-traffic 和 /var/lib/private/vps-traffic。未替换 Agent。" >&2
+  exit 1
 fi
 mkdir -p /etc/vps-traffic
 chmod 755 "$TMP"

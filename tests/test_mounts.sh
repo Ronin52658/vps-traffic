@@ -38,4 +38,20 @@ printf '2 0 0:45 / / rw - overlay overlay rw\n' > "$dir/mountinfo"
 [ "$(mount_usage '/data 30% done' 0)" = '102400,30720,69632' ]
 printf '1 0 0:51 / /pool rw - zfs tank/data rw\n2 0 0:52 / /dir rw - zfs tank/sub rw\n' > "$dir/mountinfo"
 [ "$(mount_json "$dir/mountinfo")" = '[["0:51","zfs","-","2f706f6f6c",0,102400,30720,69632]]' ]
+# 同一路径叠加挂载时，df 返回的是最上层容量。旧设备上其他可见挂载点仍须保留。
+# 刻意把子挂载放在父挂载前，避免依赖 mountinfo 行顺序。
+cat > "$dir/mountinfo" <<'TABLE'
+1 0 8:1 / / rw - ext4 /dev/sda1 rw
+2 1 8:2 / /data rw - xfs /dev/sdb1 rw
+3 2 8:3 / /data/hidden rw - ext4 /dev/sdc1 rw
+4 2 0:50 / /data rw - nfs4 example.invalid:/share rw
+5 1 8:2 / /alias rw - xfs /dev/sdb1 rw
+7 6 0:51 / /cache rw - tmpfs tmpfs rw
+6 1 8:4 / /cache rw - ext4 /dev/sdd1 rw
+TABLE
+payload=$(mount_list "$dir/mountinfo")
+printf '%s\n' "$payload"
+[ "$payload" = '8:1 ext4 /dev/sda1 0 /
+8:2 xfs /dev/sdb1 0 /alias
+0:50 nfs4 - 1 /data' ]
 echo 'PASS mounts'

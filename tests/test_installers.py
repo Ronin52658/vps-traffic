@@ -3,6 +3,8 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import secrets
+import tempfile
 import unittest
 
 SHELL = [os.environ["BUSYBOX"], "sh"] if os.getenv("BUSYBOX") else ["sh"]
@@ -82,6 +84,30 @@ class InstallerTests(unittest.TestCase):
         for val in ("0","1","300","301","999"):
             status, log = run_shell("set -e\n"+block, INTERVAL=val)
             self.assertEqual(status == 0, 1 <= int(val) <= 300, (val,log))
+
+    def test_upgrade_preserves_legacy_queue(self):
+        # 只运行升级前检查，所有目录都在临时夹具内，拦截删除和服务操作。
+        base = Path(tempfile.gettempdir()) / ("vt-legacy-" + secrets.token_hex(8))
+        base.mkdir(mode=0o755 if os.name == "nt" else 0o700)
+        self.addCleanup(base.rmdir)
+        for folder in (base / "vps-traffic", base / "private"):
+            folder.mkdir(mode=0o755)
+            self.addCleanup(folder.rmdir)
+        legacy = base / "vps-traffic" / "state"
+        legacy.write_bytes(b"pending bytes")
+        self.addCleanup(legacy.unlink)
+        start = AGENT.index("\n", AGENT.index('echo "agent.sh 校验通过'))
+        check = AGENT[start:AGENT.index("mkdir -p /etc/vps-traffic", start)]
+        script = 'set -e\nrm() { exit 79; }\nsystemctl() { exit 80; }\n' + check.replace("/var/lib/", '"$BASE"/')
+        status, log = run_shell(script, BASE=base.as_posix())
+        self.assertEqual(status, 0, log)
+        private = base / "private" / "vps-traffic"
+        private.mkdir(mode=0o755)
+        self.addCleanup(private.rmdir)
+        status, log = run_shell(script, BASE=base.as_posix())
+        self.assertEqual(status, 1, log)
+        self.assertIn("同时存在", log)
+        self.assertEqual(legacy.read_bytes(), b"pending bytes")
 
 
 if __name__ == "__main__":

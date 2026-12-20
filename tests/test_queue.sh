@@ -108,3 +108,35 @@ core="300 170"
 sample_cpu
 [ "$cpu" = 0.0 ]
 echo "PASS CPU"
+
+# 用实际主循环模拟首包丢失、第二次成功和后续常规上报，全程不联网。
+sed -n '/^  if \[ "\$IFACE" = "auto" \]/,$p' agent.sh > "$tmp/functions"
+check_info() (
+  IFACE=eth0 HOST=sample VER=abc INTERVAL=$2 info="" info_at="" info_fails=0 round=0 failures=$1
+  stream=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  sample_network() { round=$((round+1)); }
+  queue_sample() { :; }
+  prepare_batch() { batch="1 0 0 1 [[1,1,2,0,0]]"; }
+  build_sys() { up=$((round*INTERVAL)); sys='{}'; mount_at=""; }
+  info_json() { echo '{"os":"sample"}'; }
+  lat_pick() { lat_files=""; }
+  lat_json() { :; }
+  post_ip() { :; }
+  clean() { echo "$1"; }
+  post() { echo "$1" >> "$STATE"; [ "$round" -gt "$failures" ] || return 1; echo '{"ok":true}'; }
+  ack_samples() { :; }
+  sleep() { if [ "$round" -eq 3 ]; then exit 0; fi; }
+  : > "$STATE"
+  { echo 'while :; do'; cat "$tmp/functions"; } > "$STATE.tmp"
+  . "$STATE.tmp"
+)
+for failures in 1 2; do
+  check_info "$failures" 3
+  [ "$(wc -l < "$STATE" | tr -d ' ')" = 3 ]
+  [ "$(grep -c '"os":"sample"' "$STATE")" = 2 ]
+  sed -n '2p' "$STATE" | grep -q '"os":"sample"'
+done
+# 最长上报间隔下，第 3 次刚好跨过静态信息的 600 秒采集周期。
+check_info 2 300
+[ "$(grep -c '"os":"sample"' "$STATE")" = 2 ]
+echo "PASS info retry"

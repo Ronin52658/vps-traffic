@@ -88,16 +88,29 @@ clean() { printf '%s' "$1" | tr -d '"\\' | tr -d '\000-\037' | cut -c1-120; }
 # 不读挂载参数，也不上传网络共享的远端地址。
 mount_list() {
   awk '
+    # 上层挂载以原挂载为父，二者路径相同。被遮盖的子树也不能拿 df 的当前容量。
+    function hidden(id,    child) {
+      while (id in parent) {
+        if (id in cover && cover[id]!=child) return 1
+        child=id; id=parent[id]
+      }
+      return 0
+    }
     function choose(i,    key, name) {
+      if (count>=32 || hidden(mid[i])) return
       key = dev[i]
       if (fs[i]=="btrfs" && src[i] ~ /^\/dev\//) key = src[i]
       if (fs[i]=="zfs") { key = src[i]; sub(/\/.*/, "", key); key = "zfs:" key }
-      if (seen[key]++ || paths[pt[i]]++ || count>=32) return
+      if (key in seen || pt[i] in paths) return
+      seen[key]=paths[pt[i]]=1
       name = (!net[i] && src[i] ~ /^\/dev\/[a-zA-Z0-9_+.:\/-]+$/ && length(src[i])<=96) ? src[i] : "-"
       print dev[i], fs[i], name, net[i], pt[i]
       count++
     }
     $3 ~ /^[0-9]+:[0-9]+$/ && $5 ~ /^\// {
+      # tmpfs 等过滤项同样可能遮盖下面的磁盘，按完整的挂载表判断可见性。
+      if ($1!=$2) parent[$1]=$2
+      at[$1]=$5
       for (j=7; j<=NF && $j!="-"; j++);
       if (j+2>NF) next
       f=$(j+1); source=$(j+2); path=$5
@@ -109,13 +122,13 @@ mount_list() {
         if ($4!="/" && f!="btrfs" && !remote) next
         if (!remote && source !~ /^\/dev\// && f !~ /^(ext[234]|xfs|btrfs|zfs|f2fs|vfat|exfat|ntfs3?|fuseblk|bcachefs)$/) next
       }
-      ++n; dev[n]=$3; fs[n]=f; src[n]=source; pt[n]=path; net[n]=remote+0
-      if (path=="/") root=n
+      ++n; mid[n]=$1; dev[n]=$3; fs[n]=f; src[n]=source; pt[n]=path; net[n]=remote+0
     }
     END {
-      if (root) choose(root)
-      for (i=1;i<=n;i++) if (i!=root && !net[i]) choose(i)
-      for (i=1;i<=n;i++) if (i!=root && net[i]) choose(i)
+      for (id in parent) if (at[id]==at[parent[id]]) cover[parent[id]]=id
+      for (i=1;i<=n;i++) if (pt[i]=="/") choose(i)
+      for (i=1;i<=n;i++) if (pt[i]!="/" && !net[i]) choose(i)
+      for (i=1;i<=n;i++) if (pt[i]!="/" && net[i]) choose(i)
     }' "$1"
 }
 
@@ -447,7 +460,7 @@ fi
 HOST=$(hostname 2>/dev/null | tr -cd 'A-Za-z0-9._-')
 # 版本号 = 本文件内容的 SHA256 前 12 位，面板据此标出需要更新的 Agent
 VER=$(sha256sum "$0" 2>/dev/null | cut -c1-12 | tr -cd '0-9a-f')
-ifc="" cpu_t="" cpu_i="" info_at=""
+ifc="" cpu_t="" cpu_i="" info_at="" info="" info_fails=0
 prober &
 mount_ack=""
 MOUNT_CACHE="$STATE_DIR/mounts"
@@ -463,16 +476,20 @@ while :; do
 $batch
 EOF
     build_sys
-    info=""
+    # 静态信息随正常上报重试，不额外采集或探测 IP。每三次尝试留一次不带静态信息，
+    # 防止系统名称等字段编码异常导致面板一直拒绝流量上报。
     if [ -z "$info_at" ] || [ $((up - info_at)) -ge 600 ] || [ "$up" -lt "$info_at" ]; then
       info=",\"info\":$(info_json)"; info_at=$up
       ( post_ip 4; post_ip 6 ) &
     fi
     lat_pick
     lat=$(lat_json)
-    body=$(printf '{"rx":%s,"tx":%s,"stream":"%s","samples":%s,"iface":"%s","hostname":"%s","agent":"%s","sys":%s%s%s}' "$sent_rx" "$sent_tx" "$stream" "$samples" "$(clean "$ifc")" "$HOST" "$VER" "$sys" "$info" "$lat")
+    send_info=$info
+    if [ "$info_fails" -ge 2 ]; then send_info=""; info_fails=0; fi
+    body=$(printf '{"rx":%s,"tx":%s,"stream":"%s","samples":%s,"iface":"%s","hostname":"%s","agent":"%s","sys":%s%s%s}' "$sent_rx" "$sent_tx" "$stream" "$samples" "$(clean "$ifc")" "$HOST" "$VER" "$sys" "$send_info" "$lat")
     if resp=$(post "$body") && printf '%s' "$resp" | grep -Eq '"ok":[[:space:]]*true'; then
       mount_ack=$mount_at
+      info="" info_fails=0
       ack_samples || { echo "无法更新上报状态" >&2; exit 1; }
       [ -n "$lat_files" ] && (cd "$LAT_DIR" && rm -f $lat_files)
       lat_files=""
@@ -484,6 +501,8 @@ EOF
       # 跟随面板“设置”里的刷新间隔（只接受 1–300 秒）
       n=$(printf '%s' "$resp" | sed -n 's/.*"interval": *\([0-9][0-9]*\).*/\1/p')
       if [ -n "$n" ] && [ "$n" -ge 1 ] && [ "$n" -le 300 ]; then INTERVAL=$n; fi
+    elif [ -n "$send_info" ]; then
+      info_fails=$((info_fails+1))
     fi
   else
     echo "找不到网卡 '$ifc'，请在 $CONF 设置 IFACE" >&2
