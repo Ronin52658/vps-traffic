@@ -199,8 +199,6 @@ html[data-mode="light"] .dashboard .dash-card{border-color:#c5d2e5;box-shadow:0 
 @media(min-width:1461px){
   .wrap{max-width:2048px;padding-inline:clamp(30px,2.75vw,58px)}
 }
-@media(min-width:1640px){
-}
 @media(max-width:1130px){
   .dashboard{grid-template-columns:repeat(2,minmax(0,1fr))}
   .quick .dash-card{min-height:109px;gap:8px}
@@ -285,7 +283,7 @@ em.unit{font:500 13px/1.3 "Segoe UI",sans-serif;color:var(--muted);margin-left:5
 .search input{width:202px;font-size:13px;background:var(--surface);padding:7px 9px 7px 35px;height:36px}
 .search .icon{position:absolute;left:11px}
 .search input::placeholder{color:var(--muted)}
-.list{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+.list{display:grid}
 .list.ranked{overflow-anchor:none}
 .list .empty{grid-column:1/-1}
 .row{display:flex;flex-direction:column;text-align:left;padding:18px 20px 14px;width:100%;gap:15px;transition:border-color .15s}
@@ -548,7 +546,6 @@ html[data-mode="light"] tbody tr:nth-child(even){background:#f3f6fa}
   .res{--resource-gap:12px}
 }
 @media(max-width:1040px){
-  .list{grid-template-columns:repeat(2,minmax(0,1fr))}
   .live-speed strong{font-size:23px}
   .traffic{padding:14px}
   .live-speed div{display:block}
@@ -585,7 +582,6 @@ html[data-mode="light"] tbody tr:nth-child(even){background:#f3f6fa}
   .toolbar .grp-bar button{padding:6px 11px}
   .tools{margin-left:0}
   .search,.tools .search input{flex:1;width:100%}
-  .list{gap:12px}
   .panel{padding-inline:14px}
   .card{padding:14px}
   .info{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
@@ -596,7 +592,6 @@ html[data-mode="light"] tbody tr:nth-child(even){background:#f3f6fa}
 @media(max-width:705px){
   /* 首页按服务器定位，避免浏览器另选实时变化的文字作为滚动锚点。 */
   #mainView{overflow-anchor:none}
-  .list{grid-template-columns:minmax(0,1fr)}
   /* 预留 100.0% 的宽度，避免数值进位反复触发换行，导致下方卡片整体位移。 */
   .res .k b{min-width:6.3ch;text-align:right}
   .quota .k b{min-width:min(100%,18ch);text-align:right}
@@ -940,22 +935,25 @@ html[data-skin=sand]{
 [data-skin=sand] .skin-totals>div{display:flex;align-items:baseline;justify-content:space-between;gap:4px;padding:0;border:0}
 [data-skin=sand] .skin-totals small{font-size:12px;color:var(--muted)}
 [data-skin=sand] .skin-totals b{font-size:20px;font-weight:600}
-@media(min-width:1100px){
+/* 暖砂的侧栏仅在剩余区域能排四张卡片时展开到左侧。 */
+@media(min-width:1570px){
   [data-skin=sand] #mainView:not([hidden]):has(.skin-overview:not([hidden])){
-    display:grid;max-width:1550px;grid-template-columns:max(260px,24%) minmax(0,1fr);
-    grid-template-rows:auto auto 1fr;column-gap:clamp(18px,2vw,32px)
+    display:grid;max-width:2048px;padding-inline:clamp(22px,1.7vw,36px);
+    grid-template-columns:clamp(238px,18vw,300px) minmax(0,1fr);
+    grid-template-rows:auto auto 1fr;column-gap:18px
   }
+  [data-skin=sand] .skin-overview:not([hidden]){padding:16px;gap:14px}
+  [data-skin=sand] .sand-res b{font-size:clamp(16px,1.2vw,20px)}
   [data-skin=sand] header{grid-column:1/-1}
   [data-skin=sand] .skin-overview{grid-row:2/4}
   [data-skin=sand] .toolbar{min-width:0;margin-top:0}
   [data-skin=sand] .tools .search input{width:clamp(130px,13vw,202px)}
   [data-skin=sand] #list{min-width:0;align-content:start}
-  [data-skin=sand] #list:not(.compact){grid-template-columns:repeat(2,minmax(0,1fr))}
   [data-skin=sand] #list.compact .row{grid-template-columns:minmax(0,1fr) minmax(0,1.4fr) minmax(280px,1.2fr);gap:12px 24px}
   [data-skin=sand] #list.compact .transfer{grid-column:1/-1;width:100%;border-top:1px solid var(--line);padding-top:8px}
   [data-skin=sand] #list.compact .transfer::before{display:none}
 }
-@media(max-width:1099px){
+@media(max-width:1569px){
   [data-skin=sand] .skin-overview:not([hidden]){grid-template-columns:1fr 1.1fr .68fr;gap:14px}
   [data-skin=sand] .skin-online{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center}
   [data-skin=sand] .skin-online h2{grid-column:1/-1}
@@ -998,7 +996,7 @@ html[data-skin=sand]{
 .cap-read{display:block;font-size:11px;line-height:1.35;color:var(--muted);overflow-wrap:anywhere}
 .resource-dials>div,.sand-res>div{min-width:0}
 .sand-res{grid-template-columns:.65fr 1.18fr 1.18fr}
-@media(min-width:761px) and (max-width:1099px){
+@media(min-width:761px) and (max-width:1569px){
   .sand-res{grid-template-columns:auto;max-width:100px}
   .sand-res b{display:inline;margin-left:5px}
 }
@@ -1013,27 +1011,36 @@ html .list.compact .row .res>div:not(:first-child) .v{display:block;white-space:
 .compact .row .machine .specs svg{display:none}
 .compact .res .k span{white-space:normal}
 .compact .row .resource-box::before{display:none}
-.list:not(.compact){grid-template-columns:repeat(2,minmax(0,1fr));gap:20px;align-items:start}
+/* 根据列表实际宽度排 1–4 列，筛选到少量节点时也保留原来的列宽。 */
+@media(min-width:1191px) and (max-width:1460px){
+  .wrap:has(.list:not(.compact)){padding-inline:22px}
+}
+.list:not(.compact){
+  grid-template-columns:repeat(auto-fill,minmax(min(100%,max(290px,24%)),1fr));
+  gap:10px
+}
 .list:not(.compact) .row{
   --card-tint:color-mix(in srgb,var(--well) 53%,var(--surface));
   --bar:color-mix(in srgb,var(--track) 64%,var(--surface));
-  container:node / inline-size;gap:0;padding:clamp(16px,1.65vw,24px);border-radius:20px;
+  container:node / inline-size;gap:0;padding:clamp(10px,.88vw,14px);border-radius:13px;
 }
 [data-skin=sky] .list:not(.compact) .row{--card-tint:#f7f9fc;--bar:#eaf0f6;--tx:#009ebf;--rx:#2764ef}
-.list:not(.compact) .row-head{gap:10px;align-items:flex-start}
-.list:not(.compact) .identity{flex:1}
+.list:not(.compact) .row-head{display:grid;grid-template-columns:minmax(0,1fr) auto auto;column-gap:10px;row-gap:0;align-items:center}
+.list:not(.compact) .identity{display:contents}
+.list:not(.compact) .server-id{grid-area:1/1}
+.list:not(.compact) .machine{grid-area:2/1/3/-1}
 .list:not(.compact) .name{font-size:clamp(16px,3.65cqw,21px);letter-spacing:-.25px}
 .list:not(.compact) .flag img{width:1.42em;height:1em;border-radius:4px;font-size:clamp(16px,3.65cqw,21px)}
 .list:not(.compact) .status{background:color-mix(in srgb,currentColor 10%,transparent);padding:3px 12px;border-radius:20px;font-size:clamp(12px,2.9cqw,16px)}
 .go{display:grid;place-items:center;width:32px;height:32px;border-radius:50%;background:var(--well);color:var(--muted)}
 .row:hover .go,.row:focus-within .go{background:var(--rx);color:var(--surface)}
 .list:not(.compact) .machine,.processor{font-size:clamp(12px,3cqw,16px);color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.list:not(.compact) .machine{margin-top:3px}
+.list:not(.compact) .machine{margin-top:1px}
 .list:not(.compact) .load-one{display:none}
-.processor{font-size:clamp(12px,2.8cqw,15px);margin:9px 0 16px}
+.processor{font-size:clamp(12px,2.8cqw,14px);margin:1px 0 6px}
 .list:not(.compact) .resource-box{
-  display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:clamp(12px,3.2cqw,22px) 4%;
-  background:var(--card-tint);border-radius:clamp(14px,4cqw,24px);padding:clamp(10px,3cqw,18px);
+  display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px 3%;
+  background:var(--card-tint);border-radius:9px;padding:clamp(7px,2.2cqw,10px);
 }
 .list:not(.compact) .resource-box :is(.res,.usage-band){display:contents}
 .list:not(.compact) .resource-box :is(.peak,.quota-value,.sub),html .list:not(.compact) .res::before,
@@ -1041,14 +1048,14 @@ html .list:not(.compact) .res>div::before{display:none}
 .list:not(.compact) .resource-box .k{align-items:center;flex-wrap:nowrap;gap:3px}
 .list:not(.compact) .resource-box .k,.list:not(.compact) .resource-box .k b{font-size:clamp(12px,3cqw,16px)}
 .list:not(.compact) .resource-box .k b{min-width:0;white-space:nowrap;text-align:right}
-.list:not(.compact) .resource-box .mini{height:clamp(6px,1.5cqw,9px);margin:6px 0 0;background:var(--bar)}
-.list:not(.compact) .resource-box .v{margin-top:6px;line-height:1.4;font-size:clamp(11px,2.7cqw,15px);white-space:normal;overflow:visible;overflow-wrap:anywhere}
+.list:not(.compact) .resource-box .mini{height:4px;margin:3px 0 0;background:var(--bar)}
+.list:not(.compact) .resource-box .v{margin-top:3px;line-height:1.35;font-size:clamp(11px,2.7cqw,13px);white-space:normal;overflow:visible;overflow-wrap:anywhere}
 .list:not(.compact) .resource-box .res>div:first-child .lv0{background:var(--rx)}
 .list:not(.compact) .resource-box .res>div:nth-child(2) .lv0{background:var(--tx)}
 .list:not(.compact) .resource-box .res>div:nth-child(3) .lv0{background:var(--ok)}
 .list:not(.compact) .resource-box div:has(>.mini .lv1)>.k b{color:var(--warn)}
 .list:not(.compact) .resource-box div:has(>.mini .lv2)>.k b{color:var(--danger)}
-.list:not(.compact) .transfer{grid-template-columns:minmax(0,1fr) 26%;gap:5px 8px;justify-content:stretch;border:0;margin:16px 0 14px;padding:0;line-height:1.45}
+.list:not(.compact) .transfer{grid-template-columns:minmax(0,1fr) 26%;gap:2px 6px;justify-content:stretch;border:0;margin:7px 0;padding:0;line-height:1.4}
 .list:not(.compact) .transfer>span{display:flex;justify-content:start;align-items:center;border:0;padding:0;gap:clamp(6px,2.6cqw,16px)}
 .list:not(.compact) .transfer b{color:var(--ink);font-size:clamp(12px,3.1cqw,17px)}
 .list:not(.compact) .transfer .icon{width:1.1em;height:1.1em;stroke-width:2}
@@ -1060,24 +1067,25 @@ html .list:not(.compact) .res>div::before{display:none}
 .list:not(.compact) .transfer .rate-plot{grid-area:1/2/3/3}
 .micro{display:block;width:100%;height:clamp(26px,6cqw,40px);overflow:visible;min-width:0}
 .row .probe{
-  display:grid;gap:9px;background:color-mix(in srgb,var(--surface) 50%,var(--card-tint));
-  color:var(--muted);border:1px solid var(--bar);border-radius:clamp(14px,4cqw,22px);
-  font-size:clamp(12px,2.8cqw,16px);padding:11px clamp(10px,3cqw,18px);text-align:left
+  flex:1 0 auto;display:grid;align-content:center;gap:3px;background:color-mix(in srgb,var(--surface) 50%,var(--card-tint));
+  color:var(--muted);border:1px solid var(--bar);border-radius:9px;
+  font-size:clamp(12px,2.8cqw,14px);padding:5px 7px;text-align:left
 }
 .probe-head,.row .empty-probe,.node-foot,.targets,.target{display:flex;align-items:center;gap:7px;min-width:0}
 .probe .icon{width:1.2em;height:1.2em}
 .probe strong{color:var(--ink)}
 .probe-head small{padding:1px 7px;border-radius:9px;background:color-mix(in srgb,currentColor 9%,transparent)}
-.probe .micro{margin-left:auto;width:26%;height:30px}
+.probe .micro{margin-left:auto;width:26%;height:22px}
 .row .problem{color:var(--warn);background:color-mix(in srgb,var(--warn) 5%,var(--surface));border-color:color-mix(in srgb,var(--warn) 24%,transparent)}
 .row .probe:hover{border-color:currentColor}
-.targets .target{flex:1;gap:3px;border-radius:18px;background:var(--surface);padding:4px 8px;font-size:clamp(11px,2.4cqw,14px)}
+.targets{gap:4px}
+.targets .target{flex:1 1 auto;gap:3px;border-radius:12px;background:var(--surface);padding:3px 5px;font-size:clamp(11px,2.4cqw,13px)}
 .target:before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor;flex:none}
 .target>span{margin-right:auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted)}
 .target em{font-style:normal;color:var(--danger)}
 .target b,.target em,.probe-head>*{flex-shrink:0;white-space:nowrap}
 .empty-probe span{font-size:.9em;margin-left:auto}
-.node-foot{justify-content:space-between;flex-wrap:wrap;border-top:1px solid var(--line);margin-top:16px;padding-top:12px;color:var(--muted);font-size:clamp(11px,2.7cqw,15px)}
+.node-foot{justify-content:space-between;flex-wrap:wrap;border-top:1px solid var(--line);margin-top:7px;padding-top:4px;color:var(--muted);font-size:clamp(11px,2.7cqw,13px)}
 .node-foot button{color:inherit;min-height:24px}
 .node-foot .due{color:var(--danger)}
 .node-foot button:hover{color:var(--rx);text-decoration:underline}
@@ -1085,30 +1093,31 @@ html .list:not(.compact) .res>div::before{display:none}
   .go{width:25px;height:25px}
   .go .icon{width:15px;height:15px}
   .list:not(.compact) .status{padding:2px 7px}
-  .list:not(.compact) .row-head{gap:6px}
-  .targets{flex-wrap:wrap}
-  .targets .target{flex-basis:42%}
-  .target:last-child:nth-child(3){flex-basis:100%}
+  .list:not(.compact) .row-head{column-gap:6px}
   .list:not(.compact) .resource-box .k{display:flex;flex-wrap:wrap}
   .list:not(.compact) .resource-box .k b:not(.quota-value){display:inline}
   .list:not(.compact) .resource-box .k span{font-size:11px}
   .list:not(.compact) .transfer>span{gap:6px}
-  .node-foot{margin-top:12px;padding-top:8px}
 }
-@container node (max-width:355px){
+@container node (max-width:365px){
   .up-extra{display:none}
-  .list:not(.compact) .resource-box .k{display:block}
-  .list:not(.compact) .resource-box .k b:not(.quota-value){display:block;text-align:left;font-size:15px}
+  .targets:has(.target:nth-child(3)) .target{flex:1 1 0;flex-wrap:wrap;gap:0;padding:2px 3px;border-radius:6px;justify-content:center}
+  .targets:has(.target:nth-child(3)) .target:before{display:none}
+  .targets:has(.target:nth-child(3)) .target>span{flex-basis:100%;text-align:center}
   .list:not(.compact) .transfer{grid-template-columns:minmax(0,1fr) 22%}
   .list:not(.compact) .transfer .icon{width:12px;margin-right:1px}
   .list:not(.compact) .transfer>span:nth-child(2){gap:3px}
   .probe .micro{width:20%}
-  .targets .target{flex-basis:100%}
   .list:not(.compact) .resource-box .res>div:first-child .v{letter-spacing:-.35px}
 }
-@media(max-width:850px){
-  .list:not(.compact){grid-template-columns:minmax(0,1fr);gap:14px}
-  .list:not(.compact) .row{padding:14px;border-radius:16px}
+@container node (max-width:319px){
+  .list:not(.compact) .name{font-size:15px}
+  .list:not(.compact) .resource-box .k{gap:0 2px}
+  .list:not(.compact) .resource-box .k b:not(.quota-value){font-size:11px}
+  .probe-head{gap:4px}
+}
+@media(max-width:705px){
+  .list:not(.compact){grid-template-columns:minmax(0,1fr)}
 }
 
 </style>
@@ -1427,7 +1436,7 @@ function probeStrip(s) {
   </button>`;
 }
 function expiryText(date) {
-  if (!date) return "设置到期日";
+  if (!date) return "";
   const days = daysBetween(todayIso(),date)-1;
   return days < 0 ? `已到期 ${-days} 天` : days===0 ? "今天到期" : days+" 天后到期";
 }
@@ -1488,7 +1497,7 @@ function card(s) {
     </div>
     ${probeStrip(s)}
     <div class="node-foot"><span>${lineIcon("m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5")}${since||`TCP ${y?.tcp??"—"} · UDP ${y?.udp??"—"} · ${y?.procs??"—"} 进程`}</span>
-      <button data-jump="settings" title="${esc(s.expires_on||"设置到期日")}" class="${s.expires_on && s.expires_on<=todayIso()?"due":""}">${expiry}</button></div>
+      ${expiry ? `<button data-jump="settings" title="${esc(s.expires_on)}" class="${s.expires_on<=todayIso()?"due":""}">${expiry}</button>` : ""}</div>
   </article>`;
 }
 

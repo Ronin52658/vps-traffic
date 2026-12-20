@@ -179,7 +179,11 @@ function checkNodeCard() {
       {name:"edge",last:null,last_loss:100,points:[[1,null,100]]}]},
     rate_history:[[100,30],[210,28]]})`);
   assert.match(markup,/Debian 13 · KVM · x86_64.*A &amp; B.*CPU · 4 核.*负载 0\.00 \/ 1\.24 \/ 2\.00.*Swap 20%.*月度流量.*1\.00 GB \/ ∞/s);
-  assert.match(markup,/rate-plot.*<svg class="micro".*data-jump="latency".*10 ms.*丢包 50%.*&lt;a&gt;.*超时.*100%.*TCP 17 · UDP 2 · 101 进程.*设置到期日/s);
+  assert.match(markup,/rate-plot.*<svg class="micro".*data-jump="latency".*10 ms.*丢包 50%.*&lt;a&gt;.*超时.*100%.*TCP 17 · UDP 2 · 101 进程/s);
+  assert.doesNotMatch(markup,/到期|data-jump="settings"/);
+  assert.doesNotMatch(run('card({id:1,cycle:{used:0},expires_on:""})'),/到期|data-jump="settings"/);
+  assert.match(run('card({id:1,cycle:{used:0},expires_on:todayIso()})'),/data-jump="settings".*class="due">今天到期/);
+  assert.match(markup,/class="row-head".*class="processor".*class="resource-box".*CPU · 4 核.*内存.*硬盘.*月度流量.*class="transfer".*class="probe.*class="node-foot"/s);
   assert.doesNotMatch(markup,/NaN|undefined|<a>|价格/);
   assert.match(run('probeStrip({latency:{tasks:[]}})'), /data-jump="targets".*未配置探测目标/);
   assert.match(run('probeStrip({online:true,latency:{tasks:[{name:"A",last:null,last_loss:null}]}})'), /等待探测/);
