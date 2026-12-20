@@ -336,10 +336,16 @@ lat_json() {
   printf ']'
 }
 
-# 状态头与待确认样本一起原子替换。先落盘再发送，确认丢失或重启时沿用原序号。
-# 首行保留旧版的五个字段，后续每行：序号 开始秒 结束秒 下行 上行。
+# 开机标识只保存在本地，用于区分整机重启和仅重启 Agent。
+boot_marker=0
+if [ -r /proc/sys/kernel/random/boot_id ] && read -r boot_id < /proc/sys/kernel/random/boot_id && [ -n "$boot_id" ]; then
+  boot_marker="boot:$boot_id"
+fi
+
+# 状态头与待确认样本一起原子替换。第 4、5 列旧版为待发字节，采用队列后
+# 均为 0。用第 4 列存开机标识，保留流标识、序号和时间在原来的位置。
 state_header() {
-  printf '%s %s %s 0 0 %s %s %s\n' "$ifc" "$last_rx" "$last_tx" "$stream" "$seq" "$sample_at"
+  printf '%s %s %s %s 0 %s %s %s\n' "$ifc" "$last_rx" "$last_tx" "${boot_marker:-0}" "$stream" "$seq" "$sample_at"
 }
 
 queue_sample() {
@@ -451,6 +457,14 @@ if [ -f "$STATE" ]; then
   read -r s_ifc last_rx last_tx pend_rx pend_tx stream seq sample_at < "$STATE"
 fi
 counter_ok "$last_rx" && counter_ok "$last_tx" || { last_rx=""; last_tx=""; }
+case "$pend_rx" in
+  boot:*)
+    # 同一网卡在新一次开机后从零计数，首笔没有可靠测速时长，不能虚报峰值。
+    if [ "${boot_marker:-0}" != 0 ] && [ "$pend_rx" != "$boot_marker" ]; then
+      last_rx=0 last_tx=0 sample_at=0
+    fi
+    pend_rx=0 ;;
+esac
 num_ok "$pend_rx" && num_ok "$pend_tx" || { pend_rx=0 pend_tx=0; }
 if printf '%s' "$stream" | grep -Eq '^[0-9a-f]{32}$' && num_ok "$seq" && num_ok "$sample_at"; then
   have_queue=1
@@ -470,8 +484,13 @@ MOUNT_CACHE="$STATE_DIR/mounts"
 : > "$MOUNT_CACHE"
 mount_loop &
 
-# 以本轮开始时间为准，扣除采集和成功上报的耗时。超时不追赶，失败仍等待完整间隔。
+# 成功时扣除本轮耗时，超时不追赶。未收到确认时面板可能已经缩短间隔，
+# 不能再按旧的长间隔休眠，否则面板会把正在等待重试的节点判为离线。
 wait_interval() {
+  if [ -z "$2" ] && [ "$INTERVAL" -gt 15 ]; then
+    sleep 15
+    return
+  fi
   if [ -n "$1" ] && [ -n "$2" ]; then
     remaining=$(awk -v start="$1" -v end="$2" -v period="$INTERVAL" 'BEGIN {
       elapsed = end - start
@@ -519,7 +538,7 @@ EOF
       # 跟随面板“设置”里的刷新间隔（只接受 1–300 秒）
       n=$(printf '%s' "$resp" | sed -n 's/.*"interval": *\([0-9][0-9]*\).*/\1/p')
       if [ -n "$n" ] && [ "$n" -ge 1 ] && [ "$n" -le 300 ]; then INTERVAL=$n; fi
-      read -r loop_end _ < /proc/uptime || loop_end=""
+      read -r loop_end _ < /proc/uptime || loop_end=0
     elif [ -n "$send_info" ]; then
       info_fails=$((info_fails+1))
     fi

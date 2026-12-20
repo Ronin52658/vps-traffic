@@ -100,6 +100,32 @@ counter_ok 9223372036854775807
 if counter_ok 9223372036854775808; then exit 1; fi
 echo "PASS interface"
 
+# 同名网卡在系统重启后重新从零计数。新读数即使更大，也不能减去上次启动时的读数。
+(
+  ifc=eth0 last_rx=100 last_tx=20 sample_at=200 seq=1
+  boot_marker=boot:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa
+  { state_header; echo '1 197 200 5 10'; } > "$STATE"
+  boot_marker=boot:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb
+  . "$tmp/functions"
+  clock=260 counters="150 7"
+  sample_network
+  [ "$d_rx $d_tx $sample_start" = "150 7 260" ]
+  queue_sample
+  # 同一次开机只重启服务，按增量记账。断网待发样本跨两次重启仍保留。
+  . "$tmp/functions"
+  clock=263 counters="180 16"
+  sample_network
+  queue_sample
+  [ "$(pick_samples)" = "3 185 26 3 [[1,197,200,5,10],[2,260,260,150,7],[3,260,263,30,9]]" ]
+  # 旧格式中的未上报字节仍需补计。
+  echo "eth0 180 16 25 4 $stream 3 263" > "$STATE"
+  . "$tmp/functions"
+  clock=266 counters="190 20"
+  sample_network
+  [ "$d_rx $d_tx $sample_start" = "35 8 263" ]
+)
+echo "PASS reboot"
+
 sed -n '/^sample_cpu() {/,/^}/p' agent.sh > "$tmp/functions"
 . "$tmp/functions"
 read_cpu() { echo "$core"; }
@@ -128,6 +154,13 @@ sed -n '/^wait_interval() {/,/^}/p' agent.sh > "$tmp/functions"
   [ "$(wait_interval 120.90 119.00)" = 3 ]
   INTERVAL=10
   [ "$(wait_interval 120.90 121.30)" = 9.60 ]
+  [ "$(wait_interval 120.90 '')" = 10 ]
+  INTERVAL=300
+  [ "$(wait_interval 120.90 '')" = 15 ]
+  [ "$(wait_interval 120.90 121.30)" = 299.60 ]
+  [ "$(wait_interval 120.90 422.50)" = 300 ]
+  [ "$(wait_interval 120.90 0)" = 300 ]
+  INTERVAL=10
   sleep() { case "$1" in *.*) return 1;; esac; echo "$1"; }
   [ "$(wait_interval 120.90 121.30)" = 10 ]
 )
@@ -135,6 +168,7 @@ echo "PASS interval"
 sed -n '/^  read -r loop_start /,$p' agent.sh | sed 's|< /proc/uptime|< "$tmp/uptime"|g' > "$tmp/functions"
 check_info() (
   IFACE=eth0 HOST=sample VER=abc INTERVAL=$2 info="" info_at="" info_fails=0 round=0 failures=$1
+  retry_delay=$3
   stream=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
   sample_network() { round=$((round+1)); echo '100.50 0' > "$tmp/uptime"; }
   queue_sample() { :; }
@@ -149,7 +183,7 @@ check_info() (
   ack_samples() { :; }
   sleep() {
     if [ "$round" -le "$failures" ]; then
-      [ "$1" = "$INTERVAL" ] || exit 1
+      [ "$1" = "$retry_delay" ] || exit 1
     else
       [ "$1" = "$((INTERVAL-1)).50" ] || exit 1
     fi
@@ -162,13 +196,13 @@ check_info() (
   . "$STATE.tmp"
 )
 for failures in 1 2; do
-  check_info "$failures" 3
+  check_info "$failures" 3 3
   [ "$(wc -l < "$STATE" | tr -d ' ')" = 3 ]
   [ "$(grep -c '"os":"sample"' "$STATE")" = 2 ]
   sed -n '2p' "$STATE" | grep -q '"os":"sample"'
 done
-# 最长上报间隔下，第 3 次刚好跨过静态信息的 600 秒采集周期。
-check_info 2 300
+# 模拟长间隔下时钟跨过 600 秒，丢失响应后应提前重试。
+check_info 2 300 15
 [ "$(grep -c '"os":"sample"' "$STATE")" = 2 ]
 echo "PASS info retry"
 

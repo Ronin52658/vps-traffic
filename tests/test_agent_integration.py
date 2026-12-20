@@ -16,10 +16,25 @@ class AgentIntegrationTests(unittest.TestCase):
     report = test_panel.PanelTests.report
     summary = test_panel.PanelTests.summary
 
-    def batches(self, start, end, rx, tx):
+    def shell_batches(self, fixture, **values):
         script = Path("agent.sh").read_text(encoding="utf8")
         queue = script[script.index("state_header() {"):script.index("\nHOST=")]
-        commands = "set -e\n" + queue + """
+        wait_start = script.index("wait_interval() {")
+        wait = script[wait_start:script.index("\nwhile :; do", wait_start)]
+        commands = "set -e\n" + queue + wait + fixture
+        shell = [os.environ["BUSYBOX"], "sh"] if os.getenv("BUSYBOX") else ["sh"]
+        env = dict(os.environ, STATE=Path(vt.DB_PATH).with_name("state").as_posix(),
+                   **{k: str(v) for k, v in values.items()})
+        lines = subprocess.check_output(shell, input=commands.encode(), env=env, timeout=10)
+        for line in lines.decode().splitlines():
+            stream, count, down, up, last, samples = line.split()
+            rows = json.loads(samples)
+            self.assertEqual((len(rows), rows[-1][0]), (int(count), int(last)))
+            self.assertLessEqual(max(int(down), int(up)), vt.MAX_DELTA)
+            yield dict(stream=stream, rx=int(down), tx=int(up), samples=rows, sys={"cpu": None})
+
+    def batches(self, start, end, rx, tx):
+        return self.shell_batches("""
 ifc=eth0 last_rx=$down last_tx=$uplink sample_start=$start sample_at=$end d_rx=$down d_tx=$uplink
 queue_sample
 for i in 1 2 3 4; do
@@ -31,17 +46,37 @@ for i in 1 2 3 4; do
   if [ "$have_queue" = 0 ]; then exit 0; fi
 done
 exit 1
-"""
-        shell = [os.environ["BUSYBOX"], "sh"] if os.getenv("BUSYBOX") else ["sh"]
-        env = dict(os.environ, STATE=Path(vt.DB_PATH).with_name("state").as_posix(),
-                   start=str(start), end=str(end), down=str(rx), uplink=str(tx))
-        lines = subprocess.check_output(shell, input=commands.encode(), env=env, timeout=10)
-        for line in lines.decode().splitlines():
-            stream, count, down, up, last, samples = line.split()
-            rows = json.loads(samples)
-            self.assertEqual((len(rows), rows[-1][0]), (int(count), int(last)))
-            self.assertLessEqual(max(int(down), int(up)), vt.MAX_DELTA)
-            yield dict(stream=stream, rx=int(down), tx=int(up), samples=rows, sys={"cpu": None})
+""", start=start, end=end, down=rx, uplink=tx)
+
+    def test_lost_ack_when_interval_shortens(self):
+        """丢失从 300 秒改成 3 秒的响应，重试前不能误判离线或重复计费。"""
+        vt.set_notify(after=60)
+        vt.set_intervals(3, 300)
+        prior = self.report(T)["interval"]
+        self.assertEqual(prior, 300)
+        vt.set_intervals(3, 3)
+        first, retry = self.shell_batches("""
+ifc=eth0 s_ifc=eth0 last_rx=0 last_tx=0 sample_at=$start
+date() { echo "$now"; }
+read_counters() { echo "$(((now-start)*10)) 0"; }
+sleep() { echo "$1"; }
+frame() { sample_network; queue_sample; prepare_batch; echo "$stream $batch"; }
+now=$((start+INTERVAL))
+frame
+# The panel accepted this batch, but the reply timed out after 15 seconds.
+delay=$(wait_interval 100.00 "")
+now=$((now+15+delay))
+frame
+""", start=T, INTERVAL=prior)
+        self.assertEqual(self.report(T + prior, **first)["interval"], 3)
+        self.assertEqual(retry["samples"][:1], first["samples"])
+        next_report = retry["samples"][-1][2]
+        self.assertTrue(self.summary(next_report - 1)["online"])
+        self.assertEqual(next_report - (T + prior + 15), 15)
+        self.assertEqual(self.report(next_report, **retry)["interval"], 3)
+        view = self.summary(next_report)
+        self.assertEqual(view["cycle"]["used"], (next_report - T) * 10)
+        self.assertEqual(view["rate_rx"], 10)
 
     def test_month_boundary_and_lost_ack(self):
         self.report(T - 30)
