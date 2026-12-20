@@ -181,6 +181,8 @@
 
   function summary(s, now) {
     const c = curCycle(s, now), t0 = dayStart(now);
+    const total = {rx:0, tx:0};
+    for (const cycle of s.cycles) { total.rx += cycle.rx; total.tx += cycle.tx; }
     let rx = 0, tx = 0;
     const m0 = t0 - (ld(now).d - 1) * D, month = {rx:0,tx:0};
     for (const [ts, v] of s.hourly) if (ts >= m0) {
@@ -196,7 +198,7 @@
       rate_rx: online ? s.rate_rx : null, rate_tx: online ? s.rate_tx : null, iface: s.iface || "", hostname: s.hostname || "",
       ip: s.ip || "", country: s.countryManual || s.country || "", country_manual: s.countryManual || "", country_auto: s.country || "", sys: sysOf(s, online ? now : s.last_seen),
       info: s.sysSpec ? {os: s.sysSpec.os, kernel: s.sysSpec.kernel, arch: s.sysSpec.arch, cpu_model: s.sysSpec.cpu_model, cores: s.sysSpec.cores, virt: s.sysSpec.virt} : null,
-      today: {rx, tx}, month, cycle: {id: c.id, start: c.start, end: c.end, rx: c.rx, tx: c.tx, used: billed(c.rx, c.tx, s.billing)},
+      today: {rx, tx}, month, total, cycle: {id: c.id, start: c.start, end: c.end, rx: c.rx, tx: c.tx, used: billed(c.rx, c.tx, s.billing)},
     };
   }
 

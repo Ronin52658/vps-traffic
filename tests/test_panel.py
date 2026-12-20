@@ -285,6 +285,7 @@ class PanelTests(unittest.TestCase):
         view = self.summary(T+60)
         self.assertEqual(view["cycle"]["rx"],41)
         self.assertEqual(view["today"]["rx"],41)
+        self.assertEqual(view["total"], {"rx":151, "tx":0})
         with vt.txn() as db:
             self.assertEqual(db.execute("SELECT rx FROM cycles WHERE closed=1").fetchone()[0],110)
             self.assertEqual(db.execute("SELECT SUM(rx) FROM traffic_hourly").fetchone()[0],151)
@@ -579,7 +580,38 @@ class PanelTests(unittest.TestCase):
         self.assertEqual(view["today"], {"rx":300, "tx":30})
         self.assertEqual(view["month"], {"rx":500, "tx":50})
         self.assertEqual(view["cycle"]["used"], 50)
+        self.assertEqual(view["total"], {"rx":600, "tx":65})
         self.assertEqual(self.summary(T+31*86400)["month"], {"rx":0, "tx":0})
+
+    def test_server_total_survives_resets_and_hourly_pruning(self):
+        """自动换期和手动重置都保留历史流量，同一节点的补报只累计一次。"""
+        self.report(T-10, 100, tx=20)
+        self.report(T+1, 30, tx=6)
+        self.server_api(T+5, "POST", "/reset")
+        self.assertEqual(self.server_api(T+5, "GET", "")["total"], {"rx":130,"tx":26})
+        sample = (1,T+2,T+4,11,3)
+        self.batch(T+6, sample)
+        self.batch(T+7, sample)
+        self.report(T+8, 8, tx=1)
+        with vt.txn() as db:
+            db.execute("DELETE FROM traffic_hourly")
+            db.execute("INSERT INTO servers(name,token,created_at) VALUES('second','second',?)", (T,))
+        now = T+3600
+        view = self.server_api(now, "GET", "")
+        self.assertFalse(view["online"])
+        self.assertEqual(view["cycle"]["used"], 9)
+        self.assertEqual(view["total"], {"rx":149, "tx":30})
+        status, rows = vt.Handler._server_result("GET", "/api/servers", {}, now, None)
+        self.assertEqual(status, 200)
+        self.assertEqual({r["id"]:r["total"] for r in rows}, {1:view["total"], 2:{"rx":0, "tx":0}})
+
+    def test_server_total_large_counters(self):
+        """独立周期可正常存储，跨周期求和超出 SQLite 整数范围时仍保留精度。"""
+        with vt.txn() as db:
+            db.executemany("INSERT INTO cycles(server_id,start_ts,end_ts,rx,tx,closed) VALUES(1,?,?,?,?,1)",
+                           [(T-20,T-10,2**62,2**53), (T-10,T,2**62,1)])
+        self.report(T+1, 1, tx=2)
+        self.assertEqual(self.summary(T+1)["total"], {"rx":2**63+1, "tx":2**53+3})
 
     def test_26_overview_cpu(self):
         """先求每台节点的采样均值，再求分组平均与最高值。"""

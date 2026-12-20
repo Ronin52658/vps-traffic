@@ -41,6 +41,22 @@ test("演示版新增节点保留所选分组，修改其他字段不清空分�
   await api("servers/"+id,"DELETE");
   assert.deepEqual(await membership(),[]);
 });
+test("演示版列表和详情均按所有周期累计双向流量，重置保留总量",async()=>{
+  const api = demo();
+  await api("login","POST",{password:"demo"});
+  // 选择不再自动增加流量的离线节点，避免请求跨秒产生额外用量。
+  const node = (await api("servers")).find(s=>s.last_seen && !s.online);
+  const path = "servers/"+node.id;
+  const cycles = await api(path+"/cycles");
+  const total = {rx:0,tx:0};
+  for (const c of cycles) { total.rx += c.rx; total.tx += c.tx; }
+  assert.ok(total.rx > node.cycle.rx && total.tx > node.cycle.tx);
+  assert.deepEqual(node.total,total);
+  await api(path+"/reset","POST");
+  const reset = await api(path);
+  assert.equal(reset.cycle.used,0);
+  assert.deepEqual(reset.total,total);
+});
 test("演示版六小时监控使用与面板一致的分桶", async()=>{
   const api = demo();
   await api("login","POST",{password:"demo"});
@@ -57,6 +73,7 @@ test("演示版保存单机通知开关，离线和未上报节点没有实时�
   const node = await api(path);
   assert.equal(node.notify_offline,false);
   assert.equal(node.rate_rx,null);
+  assert.deepEqual(node.total,{rx:0,tx:0});
   await api(path,"PUT",{notify_offline:true});
   assert.equal((await api(path)).notify_offline,true);
   await api(path,"PUT",{notify_offline:false});

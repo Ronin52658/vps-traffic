@@ -907,6 +907,8 @@ html[data-mode="light"] tbody tr:nth-child(even){background:#f3f6fa}
 
   function summary(s, now) {
     const c = curCycle(s, now), t0 = dayStart(now);
+    const total = {rx:0, tx:0};
+    for (const cycle of s.cycles) { total.rx += cycle.rx; total.tx += cycle.tx; }
     let rx = 0, tx = 0;
     const m0 = t0 - (ld(now).d - 1) * D, month = {rx:0,tx:0};
     for (const [ts, v] of s.hourly) if (ts >= m0) {
@@ -922,7 +924,7 @@ html[data-mode="light"] tbody tr:nth-child(even){background:#f3f6fa}
       rate_rx: online ? s.rate_rx : null, rate_tx: online ? s.rate_tx : null, iface: s.iface || "", hostname: s.hostname || "",
       ip: s.ip || "", country: s.countryManual || s.country || "", country_manual: s.countryManual || "", country_auto: s.country || "", sys: sysOf(s, online ? now : s.last_seen),
       info: s.sysSpec ? {os: s.sysSpec.os, kernel: s.sysSpec.kernel, arch: s.sysSpec.arch, cpu_model: s.sysSpec.cpu_model, cores: s.sysSpec.cores, virt: s.sysSpec.virt} : null,
-      today: {rx, tx}, month, cycle: {id: c.id, start: c.start, end: c.end, rx: c.rx, tx: c.tx, used: billed(c.rx, c.tx, s.billing)},
+      today: {rx, tx}, month, total, cycle: {id: c.id, start: c.start, end: c.end, rx: c.rx, tx: c.tx, used: billed(c.rx, c.tx, s.billing)},
     };
   }
 
@@ -1343,6 +1345,7 @@ function peakBandwidth(s) {
   </div>`;
 }
 
+const totalBytes = n => Number.isFinite(n) && n >= 0 ? fb(n) : "—";
 function transferColumn(label, down, up) {
   return `<span>
     <small>${label}</small>
@@ -1387,7 +1390,7 @@ function card(s) {
     </div>
     <div class="transfer">
       ${transferColumn("实时网速", s.online ? fr(s.rate_rx) : "—", s.online ? fr(s.rate_tx) : "—")}
-      ${transferColumn("本周期累计", fb(k.c.rx), fb(k.c.tx))}
+      ${transferColumn("总流量", totalBytes(s.total?.rx), totalBytes(s.total?.tx))}
     </div>
   </button>`;
 }

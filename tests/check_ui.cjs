@@ -147,14 +147,16 @@ async function checkDashboard() {
   const offline = run('card({id:4,name:"test",online:false,peak_rx:12500000,peak_tx:1250000,cycle:{used:0,rx:0,tx:0},quota_gb:100,billing:"sum"})');
   assert.match(offline, /usage-band.*周期流量.*最大带宽.*下行峰值 100 Mbps.*上行峰值 10 Mbps.*transfer/s);
   const speeds = html => html.split('<div class="transfer">')[1].split("</div>")[0];
-  const online = run('card({id:5,name:"test",online:true,rate_rx:846.5*1024,rate_tx:345.8*1024,cycle:{used:852.7*GiB,rx:605.4*GiB,tx:247.3*GiB},quota_gb:1000,billing:"sum"})');
+  const online = run('card({id:5,name:"test",online:true,rate_rx:846.5*1024,rate_tx:345.8*1024,cycle:{used:30*GiB,rx:20*GiB,tx:10*GiB},total:{rx:605.4*GiB,tx:247.3*GiB},quota_gb:1000,billing:"sum"})');
   const visible = html => speeds(html).replace(/<[^>]*>/g,"").trim().replace(/\s+/g," ");
-  assert.equal(visible(online),"实时网速 846.5 KB/s 345.8 KB/s 本周期累计 605.4 GB 247.3 GB");
-  assert.equal(visible(offline),"实时网速 — — 本周期累计 0 B 0 B");
-  assert.match(speeds(online),/实时网速下行 846\.5 KB\/s.*实时网速上行 345\.8 KB\/s.*本周期累计下行 605\.4 GB.*本周期累计上行 247\.3 GB/s);
+  assert.match(online,/周期流量.*30\.00 \/ 1000 GB/s);
+  assert.equal(visible(online),"实时网速 846.5 KB/s 345.8 KB/s 总流量 605.4 GB 247.3 GB");
+  assert.equal(visible(offline),"实时网速 — — 总流量 — —");
+  assert.match(speeds(online),/实时网速下行 846\.5 KB\/s.*实时网速上行 345\.8 KB\/s.*总流量下行 605\.4 GB.*总流量上行 247\.3 GB/s);
   const single = 'rate_rx:0,rate_tx:null,cycle:{used:23,rx:100,tx:23},billing:"out"';
-  assert.equal(visible(run('card({online:true,'+single+'})')),"实时网速 0 B/s — 本周期累计 100 B 23 B");
-  assert.equal(visible(run('card({online:false,'+single+'})')),"实时网速 — — 本周期累计 100 B 23 B");
+  assert.equal(visible(run('card({online:true,total:{rx:200,tx:45},'+single+'})')),"实时网速 0 B/s — 总流量 200 B 45 B");
+  assert.equal(visible(run('card({online:false,total:{rx:200,tx:45},'+single+'})')),"实时网速 — — 总流量 200 B 45 B");
+  assert.equal(visible(run('card({online:false,cycle:{used:0},total:{rx:0,tx:null}})')),"实时网速 — — 总流量 0 B —");
   assert.equal(run("usedOf(1.5*GiB,2*GiB)"), "1.5 / 2 GB");
   assert.equal(run("usedOf(GiB/2,2*GiB)"), "512MB / 2GB");
   run(`GROUP=0; GROUPS=[]; SERVERS=[{id:3,name:"<Tokyo>",ip6:"2001:db8::7",online:true,rate_rx:1024,

@@ -878,6 +878,7 @@ function peakBandwidth(s) {
   </div>`;
 }
 
+const totalBytes = n => Number.isFinite(n) && n >= 0 ? fb(n) : "—";
 function transferColumn(label, down, up) {
   return `<span>
     <small>${label}</small>
@@ -922,7 +923,7 @@ function card(s) {
     </div>
     <div class="transfer">
       ${transferColumn("实时网速", s.online ? fr(s.rate_rx) : "—", s.online ? fr(s.rate_tx) : "—")}
-      ${transferColumn("本周期累计", fb(k.c.rx), fb(k.c.tx))}
+      ${transferColumn("总流量", totalBytes(s.total?.rx), totalBytes(s.total?.tx))}
     </div>
   </button>`;
 }

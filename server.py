@@ -1523,6 +1523,12 @@ def _loads(v):
 
 def server_summary(conn, srv, now):
     cyc = ensure_cycle(conn, srv, now)
+    # 小时明细会过期，周期账单永久保留。沿用当前周期读数，按索引取已结周期，
+    # 用 Python 整数累加，避免 SQLite SUM 超过有符号 64 位或 TOTAL 损失精度。
+    total_rx, total_tx = cyc["rx"], cyc["tx"]
+    for rx, tx in conn.execute("SELECT rx, tx FROM cycles WHERE server_id=? AND closed=1", (srv["id"],)):
+        total_rx += rx
+        total_tx += tx
     t0 = today_start(now)
     m0 = local_midnight(datetime.fromtimestamp(now, TZ).date().replace(day=1))
     td = conn.execute("""SELECT COALESCE(SUM(CASE WHEN ts>=? THEN rx END),0) rx,
@@ -1552,6 +1558,7 @@ def server_summary(conn, srv, now):
         "sys": _loads(srv["metrics"]), "info": _loads(srv["sysinfo"]),
         "today": {"rx": td["rx"], "tx": td["tx"]},
         "month": {"rx": td["mrx"], "tx": td["mtx"]},
+        "total": {"rx": total_rx, "tx": total_tx},
         "cycle": {"id": cyc["id"], "start": cyc["start_ts"], "end": cyc["end_ts"],
                   "rx": cyc["rx"], "tx": cyc["tx"], "used": billed(cyc["rx"], cyc["tx"], srv["billing"])},
     }
