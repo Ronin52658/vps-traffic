@@ -231,7 +231,20 @@ async function checkDashboard() {
   assert.match(content("onlineTile"), /100\.0%.*全在线/s);
   assert.match(content("monthTile"), /2\.00 GB.*今日 120 B/s);
   assert.equal(run("recentStatus.length"), 1);
+  ctx.document.documentElement = {dataset:{skin:"classic"}};
+  ctx.document.querySelectorAll = () => [];
+  for (const skin of ["sky","night","sand"]) {
+    ctx.document.documentElement.dataset.skin = skin;
+    run("renderTiles(false)");
+    assert.match(content("skinSummary"), /今日流量\s+120\s+B.*本月流量\s+2\.00\s+GB/s);
+    if (skin === "sky") assert.match(content("skinSummary"), /100\.0%.*平均 CPU\s+20\.0%/s);
+    if (skin === "sand") assert.match(content("skinSummary"), /100\.0% 在线.*内存\s+90%.*硬盘\s+30%/s);
+    assert.equal(run("recentStatus.length"), 1);
+  }
   run("GROUP=2;renderTiles()");
+  assert.match(content("skinSummary"), /暂无节点/);
+  assert.doesNotMatch(content("skinSummary"), /NaN|Infinity/);
+  ctx.document.documentElement.dataset.skin = "classic";
   assert.match(content("onlineTile"), /暂无节点/);
   assert.match(content("cluster"), /未知/);
   assert.doesNotMatch(content("cluster")+content("nodeStats"), /NaN|Infinity/);

@@ -58,6 +58,46 @@ function groupedDashboard() {
   return dashboard;
 }
 
+test("启动时迟到的公开配置不会覆盖登录后修改的标题和主题",async()=>{
+  const {ctx,run} = setup();
+  const site = main.slice(main.indexOf('fetch("/api/site")'),main.indexOf("function showLogin()"));
+  let resolve, theme = "light";
+  ctx.fetch = () => new Promise(done=>{resolve=done;});
+  ctx.window = {__theme:{get:()=>theme,set:v=>{theme=v;}}};
+  const request = run(site);
+  run('META={site_name:"新标题",theme:"light"}; applySiteName(META.site_name)');
+  resolve({json:async()=>({name:"旧标题",theme:"dark"})});
+  await request;
+  assert.equal(ctx.document.title,"新标题");
+  assert.equal(theme,"light");
+});
+
+test("趋势返回和列表重排不重复采样，失败后下一轮重试，跨日只记录新数据",async()=>{
+  const {run,queue,get} = groupedDashboard();
+  run('META.tz="Etc/GMT-8"; Date.now=()=>Date.parse("2026-12-31T15:59:59Z"); renderList(true)');
+  assert.equal(run("recentStatus[0].day"),"2026-12-31");
+  run('Date.now=()=>Date.parse("2026-12-31T16:00:01Z")');
+  queue.shift().resolve({points:[]});
+  await nextTurn();
+  run("renderList()");
+  assert.equal(run("recentStatus.length"),1);
+  assert.equal(run("recentStatus[0].day"),"2026-12-31");
+  const change = run("trendHours=6; loadTrend()");
+  queue.shift().reject(new Error("offline"));
+  await change;
+  assert.match(get("#plot").textContent,/不可用/);
+  assert.equal(run("recentStatus[0].day"),"2026-12-31");
+  const poll = run("refresh(true)");
+  queue.shift().resolve(run("SERVERS"));
+  await poll;
+  assert.equal(queue[0].path,"/api/trend?group=0&hours=6");
+  assert.equal(run("recentStatus.length"),1);
+  assert.equal(run("recentStatus[0].day"),"2027-01-01");
+  queue.shift().resolve({points:[]});
+  await nextTurn();
+  assert.match(get("#plot").textContent,/暂无速率记录/);
+});
+
 test("首次读取分组失败时列表和趋势都显示全部，恢复后重用已选分组",async()=>{
   const {run,queue,get} = groupedDashboard();
   const pending = run("loadGroups()");

@@ -14,6 +14,13 @@
   try { pref = localStorage.getItem("vt-theme") || "dark"; } catch (e) {}
   var mq = window.matchMedia ? matchMedia("(prefers-color-scheme: dark)") : null;
   var root = document.documentElement;
+  var skins = {classic:"经典", sky:"晴川", night:"夜航", sand:"暖砂"};
+  var skin = "classic";
+  function validSkin(v) { return Object.prototype.hasOwnProperty.call(skins, v); }
+  try {
+    var saved = localStorage.getItem("vt-skin");
+    if (validSkin(saved)) skin = saved;
+  } catch (e) {}
   function systemDark() {
     // 嵌在别的页面里（例如预览）时，优先看外层给的 data-theme
     var host = root.getAttribute("data-theme");
@@ -21,15 +28,28 @@
     return !!(mq && mq.matches);
   }
   function apply() {
-    var dark = pref === "dark" || (pref === "system" && systemDark());
+    var dark = skin === "classic" ? pref === "dark" || (pref === "system" && systemDark()) : skin === "night";
+    root.dataset.skin = skin;
     const mode = dark ? "dark" : "light";
     if (root.dataset.mode !== mode) {
       root.dataset.mode = mode;
       window.dispatchEvent(new Event("vt-theme-change"));
     }
     var m = document.querySelector('meta[name="theme-color"]');
-    if (m) m.setAttribute("content", dark ? "#0D1014" : "#e7edf4");
+    var colors = {sky:"#f1f6fc",night:"#0b1015",sand:"#f6f4ee"};
+    if (m) m.setAttribute("content", colors[skin] || (dark ? "#0D1014" : "#e7edf4"));
   }
+  window.__skin = {
+    names: skins,
+    get: function () { return skin; },
+    set: function (v) {
+      if (!validSkin(v) || skin === v) return;
+      skin = v;
+      try { localStorage.setItem("vt-skin", v); } catch (e) {}
+      apply();
+      window.dispatchEvent(new Event("vt-skin-change"));
+    }
+  };
   window.__theme = {
     get: function () { return pref; },
     set: function (v) { pref = v; try { localStorage.setItem("vt-theme", v); } catch (e) {} apply(); }
@@ -281,6 +301,10 @@ em.unit{font:500 13px/1.3 "Segoe UI",sans-serif;color:var(--muted);margin-left:5
 .flag:empty{display:none}
 .identity{min-width:0}
 .machine{font-size:12px;color:var(--muted);margin-top:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.machine .specs{overflow:hidden;text-overflow:ellipsis;min-width:0}
+.load-one{flex:none}
+html:not([data-skin=classic]) .list:not(.compact) .machine,
+[data-skin=night] .list.compact .identity .machine{display:flex;gap:6px}
 .status{white-space:nowrap;color:var(--ok);font-size:12px;gap:6px;margin-top:2px}
 .status .led{margin:0}
 .offline .status,.offline .name{color:var(--danger)}
@@ -582,6 +606,8 @@ html[data-mode="light"] tbody tr:nth-child(even){background:#f3f6fa}
   .quick .dash-card{min-height:116px}
   .compact .row{display:flex;gap:7px;padding:12px;align-items:stretch}
   .compact .res .v{display:none}
+  html .list.compact .identity .machine{display:flex;gap:6px;min-height:1.55em}
+  html[data-skin=classic] .list.compact .machine .load-one{display:inline}
   .compact .quota .mini{height:4px;margin:3px 0}
   .compact .name{font-size:14px}
   .compact .k b{font-size:12px}
@@ -631,6 +657,362 @@ html[data-mode="light"] tbody tr:nth-child(even){background:#f3f6fa}
   .row-head{gap:6px}
   .panel{padding-inline:10px}
 }
+
+/* 主题选择共用同一份服务器列表、筛选条件和时段。 */
+html[data-skin=sky]{
+  --bg:#f1f6fc;--surface:#fff;--well:#eaf1fc;--hover:#e3eeff;--track:#e0eaf7;
+  --ink:#12294a;--muted:#506886;--line:#cad9ed;--ok:#007762;
+  --rx:#1d5de5;--tx:#007d71;--blue:#316efd;--accent:#2165ed;--button:#fff;
+}
+html[data-skin=night]{
+  --bg:#0b1015;--surface:#131c23;--well:#101920;--hover:#20303b;--track:#30404c;
+  --ink:#eef6fc;--muted:#a1b6c8;--line:#2b3a44;--ok:#4de6c1;
+  --rx:#4de6c1;--tx:#ffb579;--blue:#68bfff;--accent:#4de6c1;--button:#0a2523;
+}
+.night-head,[data-skin=classic] #skinSummary,[data-skin=classic] .load-one,html:not([data-skin=classic]) .classic-pref,.skin-overview[hidden]{display:none}
+#foldOverview{display:grid;place-items:center;padding:0;height:36px;width:34px}
+#foldOverview .icon{display:block;margin:0}
+#foldOverview[aria-expanded=false] .icon{transform:rotate(180deg)}
+.skin-picker{display:flex;position:relative;align-items:center}
+.skin-picker select{appearance:none;background:var(--surface);padding:0 26px 0 32px;height:36px;color:var(--ink);cursor:pointer;font-weight:550}
+.header-tools .skin-picker .icon{position:absolute;display:block;pointer-events:none;left:10px;color:var(--rx)}
+.skin-picker:after{content:"";position:absolute;right:12px;pointer-events:none;width:5px;height:5px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:translateY(-1px) rotate(45deg)}
+#skinSeg{display:grid;gap:8px;grid-template-columns:repeat(4,1fr)}
+#skinSeg button{padding:10px 4px;display:grid;gap:6px;justify-items:center}
+#skinSeg button[aria-pressed=true]{border-color:var(--rx);box-shadow:inset 0 0 0 1px var(--rx);color:var(--rx)}
+#skinSeg i{width:44px;height:20px;border-radius:5px;background:linear-gradient(110deg,#2c343f 64%,#b8f45c 65%)}
+#skinSeg [data-skin-opt=sky] i{background:linear-gradient(110deg,#dae8ff 64%,#2165ed 65%)}
+#skinSeg [data-skin-opt=night] i{background:linear-gradient(110deg,#13232e 64%,#4de6c1 65%)}
+#skinSeg [data-skin-opt=sand] i{background:linear-gradient(110deg,#eee6d4 64%,#d34719 65%)}
+html:is([data-skin=sand],[data-skin=sky]) .seg:not(.grp-bar){background:var(--surface)}
+html:is([data-skin=sand],[data-skin=sky]) .seg:not(.grp-bar) button.on{background:var(--well);color:var(--ink);box-shadow:none}
+html:is([data-skin=sand],[data-skin=sky]) .grp-bar button.on{box-shadow:none}
+html:is([data-skin=sand],[data-skin=sky]) :is(.card,.row:not(:hover)){border-color:var(--line);box-shadow:0 3px 10px #1b345009}
+html:is([data-skin=sand],[data-skin=sky]) .list:not(.compact) .res:before{display:none}
+html:not([data-skin=classic]) header{min-height:72px}
+html:not([data-skin=classic]) .row .flag img{box-shadow:0 0 0 1px #8392a92b}
+html:not([data-skin=classic]) .row .mini{height:4px}
+html:not([data-skin=classic]) .row .quota .mini{height:6px;margin:6px 0}
+html:not([data-skin=classic]) .list:not(.compact) .row{
+  display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px 8px;padding:17px 18px;
+}
+html:not([data-skin=classic]) .list:not(.compact) :is(.row-head,.res,.quota){grid-column:1/-1}
+html:not([data-skin=classic]) .list:not(.compact) .res .v{display:none}
+html:not([data-skin=classic]) .list:not(.compact) :is(.transfer,.usage-band){display:contents}
+html:not([data-skin=classic]) .list:not(.compact) .quota{border-bottom:1px solid var(--line);padding-bottom:11px}
+html:not([data-skin=classic]) .list:not(.compact) .peak{grid-area:4/3}
+html:not([data-skin=classic]) .list:not(.compact) :is(.peak,.transfer>span){
+  display:grid;grid-template-columns:1fr;line-height:1.45;gap:2px;font-size:12px;padding:0;
+}
+html:not([data-skin=classic]) .list:not(.compact) :is(.peak,.transfer>span+span){padding-left:clamp(5px,.7vw,12px)}
+html:not([data-skin=classic]) .list:not(.compact) .peak small{font-size:11px}
+html:not([data-skin=classic]) .list:not(.compact) :is(.peak,.transfer) b{font-weight:550}
+html:not([data-skin=classic]) .list:not(.compact) .transfer .icon{margin-right:2px}
+[data-skin=sky] .skin-overview:not([hidden]){display:grid;grid-template-columns:1.9fr minmax(330px,1fr);gap:18px}
+[data-skin=sky] .dashboard{display:none}
+[data-skin=sky] .logo,[data-skin=night] .logo{background:var(--accent);width:33px;height:33px;padding:0;display:grid;place-items:center;border-radius:10px;transform:none}
+[data-skin=sky] .logo i,[data-skin=night] .logo i{display:none}
+[data-skin=sky] .logo:before,[data-skin=night] .logo:before{content:"";width:71%;height:60%;background:var(--button);clip-path:polygon(0 12%,29% 12%,49% 69%,70% 0,100% 0,66% 100%,33% 100%)}
+[data-skin=night] .logo{background:none}
+[data-skin=night] .logo:before{width:100%;height:84%;background:linear-gradient(60deg,#37b297 47%,var(--accent) 48%)}
+[data-skin=sky] #trendPanel{margin:0}
+[data-skin=sky] #skinSummary{display:grid;background:var(--surface);padding:18px 24px;border:1px solid var(--line);border-radius:14px;box-shadow:0 3px 10px #1b345009;font-size:12px;color:var(--muted)}
+[data-skin=sky] #skinSummary h2{color:var(--ink)}
+.sky-stats,.skin-totals{display:flex;align-items:center;justify-content:space-between}
+.sky-stats{margin:16px 0}
+.sky-stats strong{width:clamp(80px,7vw,108px);aspect-ratio:1;display:grid;place-items:center;border-radius:50%;font-size:16px;color:var(--rx);background:radial-gradient(closest-side,var(--surface) 81%,transparent 83%),conic-gradient(var(--rx) var(--online),var(--well) 0)}
+.sky-stats b,[data-skin=sky] .skin-totals b{display:block;font-size:22px;color:var(--ink);font-weight:650}
+[data-skin=sky] .skin-totals{padding-top:13px;border-top:1px solid var(--line)}
+[data-skin=sky] .skin-totals div{width:50%}
+[data-skin=sky] .skin-totals div+div{border-left:1px solid var(--line);padding-left:8%}
+[data-skin=sky] .skin-totals small{font-size:12px}
+[data-skin=sky] .res>div:nth-child(3) .lv0{background:#8396b3}
+[data-skin=sky] .status{padding:2px 7px;border-radius:6px;background:color-mix(in srgb,currentColor 9%,transparent)}
+@media(max-width:980px){
+  [data-skin=sky] .skin-overview:not([hidden]){grid-template-columns:1fr;gap:10px}
+  [data-skin=sky] .skin-online .headline{display:none}
+  [data-skin=sky] #skinSummary{padding:13px 18px}
+  [data-skin=sky] .skin-totals{padding-top:10px}
+  .sky-stats{margin:0 0 10px;justify-content:space-around}
+  .sky-stats strong{width:66px;font-size:13px}
+  .sky-stats b,[data-skin=sky] .skin-totals b{font-size:19px}
+}
+@media(max-width:760px){
+  html:not([data-skin=classic]) header{min-height:60px;padding-block:10px}
+  .header-tools{gap:5px}
+  .header-tools .btn,.skin-picker select,#foldOverview{height:33px}
+  .header-tools .btn{padding:4px 8px}
+  #foldOverview{width:30px}
+  .skin-picker select{padding:0 17px 0 7px;font-size:12px}
+  .skin-picker:after{right:7px}
+  .header-tools .skin-picker .icon{display:none}
+  .sync.failed{position:absolute;top:0;right:10px;max-width:90%;text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
+}
+@media(max-width:540px){
+  header{gap:6px}
+  .header-tools .btn:not(#foldOverview) .icon{display:none}
+  .brand{gap:6px}
+  .brand h1{font-size:16px}
+  html .brand .logo{width:24px;height:24px}
+  html:not([data-skin=classic]) .list:not(.compact) .row{padding:14px 12px;gap:12px 4px}
+  .demo-label{display:none}
+}
+@media(max-width:375px){
+  header .brand .logo{display:none}
+  .header-tools .btn{padding-inline:6px}
+  html:not([data-skin=classic]) .list:not(.compact) :is(.peak,.transfer>span){font-size:10.5px}
+  html:not([data-skin=classic]) .list:not(.compact) :is(.peak,.transfer) .icon{width:11px}
+}
+/* 夜航：地区点阵、速率与每日/每月用量。大屏的紧凑视图按列对齐。 */
+html[data-skin="night"] .skin-overview:not([hidden]){
+  display:grid;grid-template-columns:1.23fr 1.09fr minmax(220px,.68fr);gap:16px;min-width:0
+}
+[data-skin="night"] .skin-overview .dashboard{display:contents}
+[data-skin="night"] .skin-overview :is(.quick,.cluster-card,.skin-online){display:none}
+[data-skin="night"] .dashboard .map-card{
+  display:flex;grid-column:auto;--dash-green:var(--ok);--dash-blue:var(--rx);
+  --dhead:var(--ink);--dmuted:var(--muted);background:radial-gradient(ellipse at 44% 95%,#132b30,transparent 72%),var(--surface);
+  border-radius:12px;padding:14px 18px 10px;overflow:hidden
+}
+[data-skin="night"] .map-card h2{font-size:15px}
+[data-skin="night"] .dash-switch button{font-size:12px;padding:4px 9px}
+[data-skin="night"] .map-body{
+  grid-template-columns:minmax(0,1fr);gap:4px;grid-template-rows:1fr auto;max-height:none;margin-top:6px
+}
+[data-skin="night"] #atlas{margin:auto;width:auto;height:clamp(144px,11.8vw,205px);max-width:100%}
+[data-skin="night"] #atlas.flat{aspect-ratio:2.2;width:min(100%,460px);height:auto}
+[data-skin="night"] #nodeStats{display:flex;align-items:center;justify-content:space-around;font-size:12px;gap:6px}
+[data-skin="night"] #nodeStats>div{padding:0;background:none;gap:6px}
+[data-skin="night"] #nodeStats .node-ratio{padding:0}
+[data-skin="night"] #nodeStats .node-track{display:none}
+[data-skin="night"] #trendPanel{padding:15px 18px 12px;border-radius:12px;margin:0;min-width:0}
+[data-skin="night"] #trendPanel .headline h2{font-size:15px}
+[data-skin="night"] #scope{display:none}
+[data-skin="night"] #trendPanel #period button{padding:4px 7px;font-size:12px}
+[data-skin="night"] #speeds{gap:clamp(12px,1.6vw,28px);margin:12px 0 10px}
+[data-skin="night"] #speeds div{display:flex;align-items:center;flex-wrap:nowrap;gap:5px;flex:0 1 auto}
+[data-skin="night"] #speeds span{font-size:0}
+[data-skin="night"] #speeds .icon{width:19px;height:19px;margin:0;vertical-align:middle}
+[data-skin="night"] #speeds strong{font-size:clamp(22px,1.95vw,30px)}
+[data-skin="night"] #speeds em{font-size:12px}
+[data-skin="night"] #plot{min-height:98px}
+[data-skin="night"] .plot-area{left:0}
+[data-skin="night"] .gridline span{display:none}
+[data-skin="night"] #skinSummary{
+  display:grid;min-width:0;border:1px solid var(--line);border-radius:12px;
+  background:var(--surface);padding:0 20px
+}
+[data-skin="night"] .skin-totals{
+  display:grid;grid-template-columns:1fr;grid-template-rows:1fr 1fr;padding:0;gap:0;border:none
+}
+[data-skin="night"] .skin-totals>div{
+  display:grid;align-content:center;grid-template-columns:auto minmax(0,1fr);gap:5px 12px;
+  align-items:center;padding:0;border:none
+}
+[data-skin="night"] .skin-totals>div+div{border-top:1px solid var(--line)}
+[data-skin="night"] .skin-totals small{font-size:13px;color:var(--muted)}
+[data-skin="night"] .skin-totals b{
+  grid-column:1;font-size:clamp(23px,2vw,32px);font-weight:600;line-height:1.25;white-space:nowrap
+}
+[data-skin="night"] .skin-totals svg{grid-area:1/2/3/3;width:100%;max-width:88px;fill:var(--rx);justify-self:end}
+[data-skin="night"] .skin-totals>div+div svg{fill:#b09bff}
+[data-skin="night"] .row .res>div:nth-child(2) .lv0{background:#b09bff}
+[data-skin="night"] .row .res>div:nth-child(3) .lv0{background:#8295aa}
+[data-skin="night"] .row.offline .status{color:var(--tx)}
+[data-skin="night"] .row.offline .led{background:var(--tx)}
+[data-skin="night"] .row.offline .name{color:var(--ink)}
+@media(min-width:1041px){
+  [data-skin="night"] :is(.night-head:has(+.list.compact>.row),.list.compact .row){
+    display:grid;align-items:center;grid-template-columns:minmax(0,1.65fr) minmax(94px,.93fr) repeat(3,minmax(52px,.62fr))
+    minmax(130px,1.4fr) minmax(94px,1fr) minmax(109px,1fr) minmax(88px,1fr);
+    gap:clamp(9px,1.1vw,20px);padding:13px clamp(12px,1.35vw,22px);border-radius:0
+  }
+  html[data-skin="night"] .night-head:has(+.list.compact>.row){
+    border:1px solid var(--line);border-bottom:0;border-radius:12px 12px 0 0;padding-block:11px;
+    color:var(--muted);font-size:12px;background:#19242c
+  }
+  [data-skin="night"] .list.compact{gap:0;grid-template-columns:minmax(0,1fr)}
+  [data-skin="night"] .list.compact .row:not(:last-child){border-bottom:none}
+  [data-skin="night"] .list.compact .row:last-child{border-radius:0 0 12px 12px}
+  [data-skin="night"] .list.compact .row:hover{background:#1a2932;border-color:var(--line)}
+  [data-skin="night"] .list.compact .row :is(.row-head,.res,.usage-band,.transfer){display:contents}
+  [data-skin="night"] .compact .identity .name{font-size:14px}
+  [data-skin="night"] .compact .identity .machine{display:block;margin-top:2px;font-size:11.5px}
+  [data-skin="night"] .compact .server-id{gap:7px}
+  [data-skin="night"] .compact .res>div .k{justify-content:flex-start}
+  [data-skin="night"] .compact .row :is(.k>span,.transfer small,.peak small){
+    position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap
+  }
+  [data-skin="night"] .compact .row :is(.res .v,.quota .sub){display:none}
+  [data-skin="night"] .compact .row .mini{height:4px;margin:7px 0 0}
+  [data-skin="night"] .compact .row :is(.peak,.transfer>span){
+    display:grid;grid-template-columns:1fr;gap:2px;font-size:12px;line-height:1.5;padding:0;border:none
+  }
+  [data-skin="night"] .compact :is(.peak,.transfer>span+span) b{color:var(--ink);font-weight:500}
+  [data-skin="night"] .compact .rx .icon{color:var(--rx)}
+  [data-skin="night"] .compact .tx .icon{color:var(--tx)}
+}
+@media(max-width:1050px){
+  html[data-skin="night"] .skin-overview:not([hidden]){grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+  [data-skin="night"] #skinSummary{grid-column:1/-1;padding:12px 18px}
+  [data-skin="night"] .skin-totals{grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:auto}
+  [data-skin="night"] .skin-totals>div{display:flex;gap:12px}
+  [data-skin="night"] .skin-totals>div+div{border-top:0;border-left:1px solid var(--line);padding-left:22px}
+  [data-skin="night"] .skin-totals>div:first-child{padding-right:22px}
+  [data-skin="night"] .skin-totals b{font-size:20px}
+  [data-skin="night"] .skin-totals svg{width:52px;margin-left:auto}
+}
+@media(max-width:1040px){
+  [data-skin="night"] .list.compact{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+  [data-skin="night"] .list.compact .row{
+    display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px 8px;padding:14px;align-items:stretch
+  }
+  [data-skin="night"] .list.compact .row-head{grid-column:1/-1;flex-direction:row;align-items:center;gap:8px}
+  [data-skin="night"] .list.compact .machine{display:block}
+  [data-skin="night"] .list.compact .res{grid-column:1/-1;grid-row:auto;--resource-gap:10px}
+  [data-skin="night"] .list.compact .res .v{display:none}
+  [data-skin="night"] .list.compact :is(.transfer,.usage-band){display:contents}
+  [data-skin="night"] .list.compact .quota{grid-column:1/-1;border-bottom:1px solid var(--line);padding-bottom:10px}
+  [data-skin="night"] .list.compact .quota .mini{margin:6px 0;height:4px}
+  [data-skin="night"] .list.compact .peak{grid-area:4/3}
+  [data-skin="night"] .list.compact :is(.peak,.transfer>span){
+    display:grid;grid-template-columns:1fr;padding:0;border:0;gap:3px;font-size:12px;line-height:1.4
+  }
+  [data-skin="night"] .list.compact .peak small{font-size:11px}
+}
+@media(max-width:760px){
+  html[data-skin="night"] .skin-overview:not([hidden]){grid-template-columns:minmax(0,1fr);gap:10px}
+  [data-skin="night"] .list.compact{grid-template-columns:minmax(0,1fr)}
+  [data-skin="night"] .dashboard .map-card,[data-skin="night"] #trendPanel{padding:10px 14px}
+  [data-skin="night"] #atlas.flat{max-width:340px}
+  [data-skin="night"] #plot{min-height:84px}
+  [data-skin="night"] #speeds{margin:5px 0 8px;gap:18px}
+  [data-skin="night"] #skinSummary{padding:10px 14px}
+  [data-skin="night"] .skin-totals svg{display:none}
+  [data-skin="night"] .skin-totals>div{flex-wrap:wrap;gap:2px 7px}
+  [data-skin="night"] .skin-totals>div:first-child{padding-right:6px}
+  [data-skin="night"] .skin-totals>div+div{padding-left:12px}
+  [data-skin="night"] .skin-totals small{font-size:11px}
+  [data-skin="night"] .skin-totals b{font-size:16px}
+  [data-skin="night"] .skin-totals em{font-size:11px}
+}
+@media(max-width:400px){
+  [data-skin="night"] .skin-totals>div{display:grid;gap:2px}
+  [data-skin="night"] .list.compact .row{padding:12px 10px;gap:10px 5px}
+  [data-skin="night"] #nodeStats{font-size:11px}
+  [data-skin="night"] .list.compact :is(.peak,.transfer>span){font-size:11.5px}
+  [data-skin="night"] .list.compact .peak b{gap:2px}
+}
+@media(max-width:355px){
+  [data-skin="night"] #speeds strong{font-size:19px}
+  [data-skin="night"] #speeds div{gap:1px}
+  [data-skin="night"] #speeds em{font-size:11px;margin-left:3px}
+  [data-skin="night"] .list.compact :is(.peak,.transfer>span){font-size:10.5px}
+  [data-skin="night"] .list.compact .row :is(.peak,.transfer) .icon{width:11px;margin-right:1px}
+}
+/* 暖砂：窄屏将侧栏重排为一块概览，保留时段选择。 */
+html[data-skin=sand]{
+  --bg:#f6f4ee;--surface:#fffefa;--well:#eeeae0;--hover:#e7e2d7;--track:#ebe9e0;
+  --ink:#26251f;--muted:#67655d;--line:#d5d0c4;--ok:#28755f;--danger:#b13b30;
+  --rx:#146e60;--tx:#ba4420;--blue:#605e55;--accent:#ba421b;--button:white;
+}
+[data-skin=sand] header{border-color:#484641}
+[data-skin=sand] .logo i,[data-skin=sand] .quota .lv0{background:#df5226}
+[data-skin=sand] #settingsBtn{background:#292923;color:white}
+[data-skin=sand] .res .mini .lv0{background:#79766b}
+[data-skin=sand] .list .row{border-color:var(--line);box-shadow:0 2px 3px #30291504}
+[data-skin=sand] .list .row:hover{border-color:#a99d89}
+[data-skin=sand] .skin-overview:not([hidden]){
+  display:grid;align-self:start;background:var(--well);padding:clamp(15px,1.6vw,24px);
+  border:1px solid var(--line);border-radius:16px;gap:18px;
+}
+[data-skin=sand] .dashboard{display:none}
+[data-skin=sand] #skinSummary{display:contents}
+[data-skin=sand] .skin-online{display:block;order:-1;min-width:0}
+[data-skin=sand] .skin-online h2{margin:0;font-size:16px}
+.sand-meter{position:relative;width:min(100%,244px);margin:6px auto;container-type:inline-size}
+.sand-meter svg{width:100%;display:block}
+.sand-reading{position:absolute;top:60%;left:50%;transform:translate(-50%,-50%);text-align:center;white-space:nowrap;color:var(--muted);font-size:clamp(10px,6cqw,13px)}
+.sand-reading div{font-size:1.5em;line-height:1;margin:.2em 0 .4em}
+.sand-reading b{font-size:2.65em;color:var(--ink);font-weight:600;letter-spacing:-.04em}
+.sand-reading.large div{font-size:1em}
+.sand-reading.large b{font-size:1.75em}
+.sand-reading strong{color:#9a3817;font-weight:600}
+.sand-res{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));font-size:12px;color:var(--muted);text-align:center}
+.sand-res div+div{border-left:1px solid var(--line)}
+.sand-res b{display:block;font-size:20px;font-weight:600;color:var(--ink)}
+[data-skin=sand] #trendPanel{
+  background:none;box-shadow:none;margin:0;border:0;border-radius:0;min-width:0;
+  border-block:1px solid var(--line);padding:18px 0;
+}
+[data-skin=sand] .headline{gap:5px;flex-wrap:wrap}
+[data-skin=sand] .headline h2 .icon,[data-skin=sand] #scope{display:none}
+[data-skin=sand] #period button{font-size:11px;padding:4px 6px}
+[data-skin=sand] #speeds{display:grid;gap:6px;grid-template-columns:repeat(2,minmax(0,1fr));margin:10px 0}
+[data-skin=sand] #speeds div{display:block}
+[data-skin=sand] #speeds strong{display:block;font-size:clamp(16px,1.4vw,21px)}
+[data-skin=sand] #speeds em.unit{font-size:11px}
+[data-skin=sand] #plot{min-height:96px}
+[data-skin=sand] .plot-area{left:0;right:0}
+[data-skin=sand] .gridline span,[data-skin=sand] .xaxis span:not(:nth-child(3n+1)){display:none}
+[data-skin=sand] .crosshair span{z-index:1;padding:4px 6px;font-size:11px;background:var(--surface)}
+[data-skin=sand] .skin-totals{display:grid;gap:10px;grid-template-columns:1fr;padding:0;border:0}
+[data-skin=sand] .skin-totals>div{display:flex;align-items:baseline;justify-content:space-between;gap:4px;padding:0;border:0}
+[data-skin=sand] .skin-totals small{font-size:12px;color:var(--muted)}
+[data-skin=sand] .skin-totals b{font-size:20px;font-weight:600}
+@media(min-width:1100px){
+  [data-skin=sand] #mainView:not([hidden]):has(.skin-overview:not([hidden])){
+    display:grid;max-width:1550px;grid-template-columns:max(260px,24%) minmax(0,1fr);
+    grid-template-rows:auto auto 1fr;column-gap:clamp(18px,2vw,32px)
+  }
+  [data-skin=sand] header{grid-column:1/-1}
+  [data-skin=sand] .skin-overview{grid-row:2/4}
+  [data-skin=sand] .toolbar{min-width:0;margin-top:0}
+  [data-skin=sand] .tools .search input{width:clamp(130px,13vw,202px)}
+  [data-skin=sand] #list{min-width:0;align-content:start}
+  [data-skin=sand] #list:not(.compact){grid-template-columns:repeat(2,minmax(0,1fr))}
+  [data-skin=sand] #list.compact .row{grid-template-columns:minmax(0,1fr) minmax(0,1.4fr) minmax(280px,1.2fr);gap:12px 24px}
+  [data-skin=sand] #list.compact .transfer{grid-column:1/-1;width:100%;border-top:1px solid var(--line);padding-top:8px}
+  [data-skin=sand] #list.compact .transfer::before{display:none}
+}
+@media(max-width:1099px){
+  [data-skin=sand] .skin-overview:not([hidden]){grid-template-columns:1fr 1.1fr .68fr;gap:14px}
+  [data-skin=sand] .skin-online{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center}
+  [data-skin=sand] .skin-online h2{grid-column:1/-1}
+  .sand-meter{width:min(100%,156px);margin:0 auto}
+  .sand-reading div{font-size:1.3em}
+  .sand-res{grid-template-columns:auto;gap:4px}
+  .sand-res div+div{border:0}
+  .sand-res b{font-size:15px;line-height:1.2}
+  [data-skin=sand] #trendPanel{padding:0 14px;border-block:0;border-inline:1px solid var(--line)}
+  [data-skin=sand] #plot{min-height:74px}
+  [data-skin=sand] .skin-totals{align-content:space-evenly}
+  [data-skin=sand] .skin-totals>div{display:block}
+  [data-skin=sand] .skin-totals b{display:block;font-size:17px}
+}
+@media(max-width:760px){
+  [data-skin=sand] .skin-overview:not([hidden]){grid-template-columns:40% minmax(0,1fr);gap:10px;padding:clamp(9px,3vw,14px)}
+  [data-skin=sand] .skin-online{display:block}
+  [data-skin=sand] .skin-online h2{font-size:14px}
+  .sand-res,[data-skin=sand] .xaxis{display:none}
+  [data-skin=sand] #trendPanel{padding:0 0 0 10px;border-right:0}
+  [data-skin=sand] #period{width:100%}
+  [data-skin=sand] #period button{padding-inline:2px}
+  [data-skin=sand] #speeds{margin:5px 0}
+  [data-skin=sand] #speeds span{font-size:10px}
+  [data-skin=sand] #speeds strong{font-size:15px}
+  [data-skin=sand] #speeds em.unit{display:block;margin-left:0;font-size:10px}
+  [data-skin=sand] #plot{min-height:44px;font-size:10px}
+  [data-skin=sand] .plot-area{inset:4px 0}
+  [data-skin=sand] .skin-totals{display:flex;justify-content:space-between;flex-wrap:wrap;gap:5px;grid-column:1/-1;border-top:1px solid var(--line);padding-top:9px}
+  [data-skin=sand] .skin-totals>div{display:flex}
+  [data-skin=sand] .skin-totals b{font-size:14px}
+}
+@media(max-width:540px){
+  [data-skin=sand] .headline h2{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  [data-skin=sand] .sand-meter{margin-top:5px}
+  .sand-reading div{font-size:1.1em}
+}
 </style>
 </head>
 <body>
@@ -652,6 +1034,11 @@ html[data-mode="light"] tbody tr:nth-child(even){background:#f3f6fa}
     <div class="brand"><span aria-hidden="true" class="logo"><i></i><i></i><i></i></span><h1 class="siteName">VPS 流量</h1><span class="demo-label">演示</span></div>
     <div class="header-tools">
       <span class="sync num" id="sync"></span>
+      <button class="btn" id="foldOverview" aria-controls="overview" aria-expanded="true" title="收起概览" aria-label="收起概览"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 15 7-7 7 7"/></svg></button>
+      <label class="skin-picker" title="切换主题">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a9 9 0 1 0 0 18c4 0-1-6 4-6s5-3 5-4a9 9 0 0 0-9-8Z"/><path stroke-width="3" d="M7 12h0m3-4h0m5 0h0"/></svg>
+        <select id="skinSelect" aria-label="切换主题"></select>
+      </label>
       <button class="btn" id="rangeBtn"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18m-14 5h3m4 0h3"/></svg>区间统计</button>
       <button class="btn" id="settingsBtn"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 2h4l.6 2.6 2 .9 2.4-1.2 2 3.5-1.9 1.8.3 2.4-.3 2.4 1.9 1.8-2 3.5-2.4-1.2-2 .9L14 22h-4l-.6-2.6-2-.9L5 19.7l-2-3.5 1.9-1.8-.3-2.4.3-2.4L3 7.8l2-3.5 2.4 1.2 2-.9Z"/><circle cx="12" cy="12" r="3.2"/></svg>设置</button>
     </div>
@@ -659,6 +1046,7 @@ html[data-mode="light"] tbody tr:nth-child(even){background:#f3f6fa}
   <svg width="0" height="0" aria-hidden="true" style="position:absolute"><defs>
     <linearGradient id="dashFade" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#00c18c" stop-opacity=".25"/><stop offset="1" stop-color="#00c18c" stop-opacity=".01"/></linearGradient>
   </defs></svg>
+  <div class="skin-overview" id="overview">
   <section class="dashboard num" aria-label="分组概览">
     <div class="quick">
       <div class="dash-card" id="onlineTile"></div>
@@ -699,6 +1087,8 @@ html[data-mode="light"] tbody tr:nth-child(even){background:#f3f6fa}
       <div class="live-speed" id="speeds"></div>
       <div class="plot" id="plot">正在加载速率…</div>
   </div>
+  <section id="skinSummary" class="num" aria-label="节点概览"></section>
+  </div>
   <div class="toolbar">
     <div class="grp-bar seg" id="groupBar" role="group" aria-label="服务器分组" hidden></div>
     <div class="tools">
@@ -714,6 +1104,7 @@ html[data-mode="light"] tbody tr:nth-child(even){background:#f3f6fa}
       </div>
     </div>
   </div>
+  <div class="night-head" aria-hidden="true"><span>服务器</span><span>状态</span><span>CPU</span><span>内存</span><span>硬盘</span><span>周期流量</span><span>最大带宽</span><span>实时网速</span><span>总流量</span></div>
   <div class="list" id="list"></div>
   <p class="demo-note">演示数据仅供预览，刷新后恢复原状。</p>
 </div>
@@ -1368,7 +1759,7 @@ function card(s) {
     <div class="row-head">
       <div class="identity">
         <div class="server-id"><span class="flag">${flag(s.country)}</span><span class="name" title="${esc(s.name)}">${esc(s.name)}</span></div>
-        <div class="machine" title="${esc(specs.join(" · "))}">${esc(specs.join("  ·  "))}${s.agent_outdated ? `<span class="warn" title="${update}">Agent 需更新</span>` : ""}</div>
+        <div class="machine" title="${esc(specs.join(" · "))}"><span class="specs">${esc(specs.join("  ·  "))}</span>${s.agent_outdated ? `<span class="warn" title="${update}">Agent 需更新</span>` : ""}${Number.isFinite(y?.load?.[0]) ? `<span class="load-one" title="1 分钟系统负载">负载 ${y.load[0].toFixed(2)}</span>` : ""}</div>
       </div>
       <span class="status"><i class="led ${s.online ? "on" : ""}"></i>${status}</span>
     </div>
@@ -1417,6 +1808,12 @@ async function loadGroups() {
   keepVisibleServer(overviewKey && changed ? renderList : renderGroupBar);
   if ($("#groupOrder") && !GEDIT) renderGroupMgr();
 }
+function centerActiveGroup() {
+  const bar = $("#groupBar");
+  const current = bar.querySelector(".on");
+  if (current && bar.scrollWidth > bar.clientWidth)
+    bar.scrollLeft += current.getBoundingClientRect().left - bar.getBoundingClientRect().left - (bar.clientWidth-current.offsetWidth)/2;
+}
 function renderGroupBar() {
   const bar = $("#groupBar"); if (!bar) return;
   bar.hidden = !GROUPS.length;
@@ -1427,9 +1824,7 @@ function renderGroupBar() {
   // 首页每几秒刷新一次：内容没变就不重绘，免得正好点下去时按钮被替换、点击丢失
   if (bar.dataset.html === html) return;
   bar.dataset.html = html; bar.innerHTML = html;
-  const current = bar.querySelector(".on");
-  if (current && bar.scrollWidth > bar.clientWidth)
-    bar.scrollLeft += current.getBoundingClientRect().left - bar.getBoundingClientRect().left - (bar.clientWidth-current.offsetWidth)/2;
+  centerActiveGroup();
   bar.querySelectorAll("button").forEach(b => b.onclick = () => {
     GROUP = +b.dataset.g;
     try { localStorage.setItem("vt-group", String(GROUP)); } catch (e) {}
@@ -1520,6 +1915,82 @@ function isLand(lon,lat) {
   const x = Math.floor(((lon+900)%360)*4), y = Math.min(719, Math.floor((90-lat)*4));
   return landMask[(y*1440+x)*4+3] > 120;
 }
+// 夜航的点阵图沿用面板的离线海岸线与分组坐标，弧线只表示地区分布。
+function drawNightMap(ctx) {
+  ctx.save();
+  ctx.scale(1, 2.2);
+  const x = lon => 200 + lon * 1.055, y = lat => 105 - lat * 1.1;
+  ctx.fillStyle = "#3a5a63";
+  for (let lat=-55; lat<=84; lat+=2.5) {
+    for (let lon=-178; lon<180; lon+=2.5) {
+      if (isLand(lon,lat)) ctx.fillRect(x(lon)-.67,y(lat)-.67,1.34,1.34);
+    }
+  }
+  const spots = [];
+  for (const [cc, nodes] of atlasRegions) {
+    const coords = regionCoords[cc];
+    if (!Array.isArray(coords)) continue;
+    spots.push({x:x(coords[0]), y:y(coords[1]), live:nodes.some(s=>s.online)});
+  }
+  const [first,...others] = spots;
+  ctx.lineWidth = .9;
+  ctx.strokeStyle = "#4de6c182";
+  for (const p of others.slice(0,16)) {
+    ctx.beginPath();
+    ctx.moveTo(first.x,first.y);
+    ctx.quadraticCurveTo((first.x+p.x)/2,Math.max(0,Math.min(first.y,p.y)-Math.abs(first.x-p.x)*.3),p.x,p.y);
+    ctx.stroke();
+  }
+  for (const p of spots) {
+    const color = p.live ? "#4de6c1" : "#ffb579";
+    for (const [radius,fill] of [[8,color+"30"],[4.5,color+"66"],[3,"#0c171b"],[2.1,color]]) {
+      ctx.beginPath();
+      ctx.arc(p.x,p.y,radius,0,Math.PI*2);
+      ctx.fillStyle = fill;
+      ctx.fill();
+    }
+  }
+  ctx.restore();
+}
+
+// 柱形图表示本次查看期间每次刷新增加的流量，跨日、跨月时不计重置差值。
+function drawNightTotals() {
+  document.querySelectorAll("#skinSummary .skin-totals > div").forEach((el,i)=>{
+    const field = i ? "month" : "today", day = recentStatus.at(-1)?.day;
+    const samples = (i ? recentStatus : recentStatus.filter(s=>s.day===day)).slice(-14);
+    if (samples.length<2 || el.querySelector("b").textContent==="—") return;
+    const values = samples.slice(1).map((s,j)=>Math.max(0,s[field]-samples[j][field]));
+    const max = Math.max(...values,1);
+    const bars = values.map((value,j)=>{
+      const h = 1 + 35*value/max;
+      return `<rect x="${(13-values.length+j)*6}" y="${36-h}" width="4" height="${h}" rx="1" opacity="${.4+.6*(j+1)/values.length}"/>`;
+    }).join("");
+    el.insertAdjacentHTML("beforeend",`<svg viewBox="0 0 78 36" aria-hidden="true"><title>最近 ${values.length} 次刷新的流量增量</title>${bars}</svg>`);
+  });
+}
+// 暖砂在线率仪表，内存和硬盘沿用集群统计的容量加权结果。
+const sandMarks = Array.from({length:91}, (_,i)=>{
+  const angle = (i/90-.5)*1.4*Math.PI;
+  const xy = r => `${(111+r*Math.sin(angle)).toFixed(1)} ${(107-r*Math.cos(angle)).toFixed(1)}`;
+  return `M${xy(97)}L${xy(i%9 ? 79 : 73)}`;
+});
+function sandGauge(sv,on,cpu,rates) {
+  const ratio = sv.length ? on.length/sv.length : 0;
+  const filled = Math.round(ratio*sandMarks.length);
+  const resource = (title,v) => `<div>${title}<b>${v==null ? "—" : Math.round(v)+"%"}</b></div>`;
+  return `<h2>集群概览</h2><div class="sand-meter">
+    <svg viewBox="0 0 222 181" stroke-width="2.7" aria-hidden="true">
+      <path d="${sandMarks.slice(filled).join("")}" stroke="#c9c4b8"/>
+      <path d="${sandMarks.slice(0,filled).join("")}" stroke="#df5226"/>
+      ${sv.length ? `<path transform="translate(111 107) rotate(${ratio*252-126})" d="M0 -73 L-4 -62 H4Z" fill="currentColor"/>` : ""}
+    </svg>
+    <div class="sand-reading${sv.length>=100 ? " large" : ""}">在线节点
+      <div><b>${on.length}</b> / ${sv.length}</div>
+      <strong>${sv.length ? (100*ratio).toFixed(1)+"% 在线" : "暂无节点"}</strong>
+    </div></div>
+    <div class="sand-res">${resource("CPU",cpu)}${resource("内存",rates[0])}${resource("硬盘",rates[1])}</div>`;
+}
+
 function drawAtlas() {
   const canvas=$("#atlas");
   if (!canvas?.getContext) return;
@@ -1530,6 +2001,7 @@ function drawAtlas() {
   const ocean=dark?[29,43,69]:[244,249,255], land=dark?[61,100,163]:[167,198,255];
   const shade=dark?[100,145,234]:[65,115,229];
   ctx.clearRect(0,0,400,400);
+  if (flatMap && currentSkin() === "night") return drawNightMap(ctx);
   if (flatMap) {
     ctx.fillStyle=dark?"#678ec6":"#a7bfe8";
     for (let lat=-56;lat<86;lat+=4) for (let lon=-176;lon<180;lon+=4)
@@ -1594,6 +2066,7 @@ function updateAtlas(regions) {
   drawAtlas();
 }
 let atlasGroup, mapDrag, atlasFrame;
+const mapChoices = new Map();
 function initAtlas() {
   const el=$("#atlas");
   const redraw=()=>{
@@ -1602,6 +2075,7 @@ function initAtlas() {
   };
   $("#mapMode").querySelectorAll("button").forEach(b=>b.onclick=()=>{
     flatMap=b.dataset.map==="dots";
+    mapChoices.set(currentSkin(),flatMap);
     el.classList.toggle("flat",flatMap);
     selectOption("#mapMode","map",b.dataset.map);
     drawAtlas();
@@ -1702,8 +2176,9 @@ function renderCluster(sv, on, cpu) {
     <strong>集群负载</strong><span>CPU ${cpu==null?"—":cpu.toFixed(1)+"%"}</span>
     </div><div class="resource-dials">${rings}</div>`;
   $("#cluster").innerHTML = html;
+  return rates;
 }
-function renderTiles() {
+function renderTiles(record = true) {
   const sv = visibleServers(), on = sv.filter(s=>s.online), off = sv.length - on.length;
   const key = [curGroup()?.id || 0,...sv.map(s=>s.id).sort((a,b)=>a-b)].join(":");
   if (key !== overviewKey) { recentStatus = []; trendData = null; overviewKey = key; }
@@ -1728,12 +2203,14 @@ function renderTiles() {
     if (!regions.has(s.country)) regions.set(s.country,[]);
     regions.get(s.country).push(s);
   }
-  const period = todayIso().slice(0,7);
-  if (recentStatus[0]?.period !== period) recentStatus = [];
   const t = Date.now();
-  if (recentStatus.length && t-recentStatus[recentStatus.length-1].t < 1000) recentStatus.pop();
-  recentStatus.push({t,period,rate,month:down+up});
-  if (recentStatus.length>48) recentStatus.shift();
+  if (record) {
+    const day = todayIso(), period = day.slice(0,7);
+    if (recentStatus[0]?.period !== period) recentStatus = [];
+    if (recentStatus.length && t-recentStatus[recentStatus.length-1].t < 1000) recentStatus.pop();
+    recentStatus.push({t,period,rate,month:down+up,today,day});
+    if (recentStatus.length>48) recentStatus.shift();
+  }
   const cpuSeries = trendData?.cpu?.length ? trendData.cpu : peak ? [[t,cpu,peak.sys.cpu]] : [];
   const speedSeries = trendData?.points?.length ? trendData.points : rx != null && tx != null ? [[t,rx,tx]] : [];
   const tile = (label,corner,stat,foot,chart) =>
@@ -1762,8 +2239,20 @@ function renderTiles() {
   $("#nodeStats").innerHTML = `<div>地区<b>${regions.size}</b></div><div>分组<b>${curGroup() ? 1 : GROUPS.length}</b></div>
     <div>在线<b><i>${on.length}</i>/${sv.length}</b></div><span class="node-ratio">在线率<b>${pct}</b></span>
     <span class="node-track"><i style="width:${rate || 0}%"></i></span>`;
-  renderCluster(sv,on,cpu);
-  updateAtlas(regions);
+  const rates = renderCluster(sv,on,cpu);
+  const skin = currentSkin();
+  if (skin === "classic" || skin === "night") updateAtlas(regions);
+  if (skin !== "classic") {
+    const overview = skin === "sand" ? sandGauge(sv,on,cpu,rates) : skin === "sky" ?
+      `<div class="headline"><h2>${lineIcon("m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5")}节点概览</h2>${regions.size} 个地区</div>
+       <div class="sky-stats"><strong style="--online:${rate || 0}%">${pct}</strong>
+       <div>在线节点<b>${on.length} <em class="unit">/ ${sv.length}</em></b></div>
+       <div>平均 CPU<b>${cpu == null ? "—" : cpu.toFixed(1)+"%"}</b></div></div>` : "";
+    $("#skinSummary").innerHTML = `<div class="skin-online">${overview}</div>
+      <div class="skin-totals"><div><small>今日流量</small><b>${splitUnit(fb(today))}</b></div>
+        <div><small>本月流量</small><b>${hasMonth ? splitUnit(fb(down+up)) : "—"}</b></div></div>`;
+    if (skin === "night") drawNightTotals();
+  }
 }
 
 // 趋势使用面板存储的分钟数据。切换分组、时段时丢弃上一请求的结果。
@@ -1786,16 +2275,17 @@ async function loadTrend() {
       trendData = data;
       keepVisibleServer(() => {
         drawTrend(box, data, trendHours);
-        renderTiles();
+        renderTiles(false);
       });
     }
   } catch (e) {
     await waitForListIdle();
     if (seq === trendSeq) {
       trendData = null;
+      trendAt = 0;
       keepVisibleServer(() => {
         box.textContent = "速率趋势暂时不可用";
-        renderTiles();
+        renderTiles(false);
       });
     }
   }
@@ -1821,6 +2311,10 @@ function drawTrend(box, {start,step,points}, hours) {
   }
   function series(c,n) {
     const color = `var(--${c})`;
+    if (currentSkin() === "sand") {
+      const bars = points.map(p => `M${x(p[0]).toFixed(1)} 70v${((n === 1 ? -68 : 68)*p[n]/top).toFixed(2)}`).join("");
+      return `<path d="${bars}" fill="none" stroke="${color}" stroke-width="${760/count}"/>`;
+    }
     const lines = runs.map(run => {
       const first = x(run[0][0]), end = x(run[run.length-1][0]);
       const d = run.map((p,i) => `${i ? "L" : "M"}${x(p[0]).toFixed(1)} ${y(p[n]).toFixed(1)}`).join("");
@@ -1931,10 +2425,10 @@ function renderCards() {
     b.onclick = () => openDetail(+b.dataset.id);
   });
 }
-function renderList() {
+function renderList(record = false) {
   renderGroupBar();
   renderCards();
-  renderTiles();
+  renderTiles(record);
   loadTrend();
 }
 function selectOption(container, key, value) {
@@ -1944,10 +2438,61 @@ function selectOption(container, key, value) {
     b.setAttribute("aria-pressed",String(on));
   });
 }
-function changeLayout(mode) {
+function currentSkin() {
+  return document.documentElement?.dataset.skin || "classic";
+}
+function layoutKey() {
+  return currentSkin() === "classic" ? "vt-layout" : "vt-layout-" + currentSkin();
+}
+const sessionLayouts = new Map();
+function changeLayout(mode, save = true) {
   $("#list").classList.toggle("compact",mode === "compact");
   selectOption("#layout","layout",mode);
-  try { localStorage.setItem("vt-layout",mode); } catch(e) {}
+  if (save) {
+    const key = layoutKey();
+    sessionLayouts.set(key,mode);
+    try { localStorage.setItem(key,mode); } catch(e) {}
+  }
+}
+
+function foldOverview(fold, save = true) {
+  const button = $("#foldOverview");
+  $("#overview").hidden = fold;
+  button.setAttribute("aria-expanded",String(!fold));
+  button.title = fold ? "展开概览" : "收起概览";
+  button.setAttribute("aria-label",button.title);
+  if (save) centerActiveGroup();
+  if (save) try { localStorage.setItem("vt-folded", fold ? "1" : "0"); } catch(e) {}
+}
+
+// 切换外观只重排现有内容，不重启轮询，也不清空分组、搜索或临时排序。
+let classicTrend = false;
+function applySkin() {
+  const skin = currentSkin();
+  $("#skinSelect").value = skin;
+  if ($("#skinSeg")) selectOption("#skinSeg","skinOpt",skin);
+  let layout = sessionLayouts.get(layoutKey());
+  if (!layout) try { layout = localStorage.getItem(layoutKey()); } catch(e) {}
+  changeLayout(layout === "compact" || layout === "grid" ? layout : skin === "night" ? "compact" : "grid",false);
+  $("#trendPanel").hidden = skin === "classic" && !classicTrend;
+  flatMap = mapChoices.get(skin) ?? (skin === "night");
+  $("#atlas").classList.toggle("flat",flatMap);
+  selectOption("#mapMode","map",flatMap ? "dots" : "globe");
+  atlasKey = "";
+  if (!$("#mainView").hidden) {
+    centerActiveGroup();
+    renderTiles(false);
+    if (trendData) drawTrend($("#plot"),trendData,trendHours);
+  }
+}
+function initSkins() {
+  const picker = $("#skinSelect");
+  for (const [key,label] of Object.entries(window.__skin.names)) picker.add(new Option(label,key));
+  picker.onchange = () => window.__skin.set(picker.value);
+  $("#foldOverview").onclick = () => foldOverview(!$("#overview").hidden);
+  try { foldOverview(localStorage.getItem("vt-folded") === "1",false); } catch(e) {}
+  window.addEventListener("vt-skin-change",applySkin);
+  applySkin();
 }
 
 // 手机惯性滚动时先收数据，等滚动停下再改布局，避免 scrollBy 打断手势。
@@ -2009,7 +2554,7 @@ async function refresh(quiet) {
       const sync = $("#sync");
       sync.classList.remove("failed");
       sync.innerHTML = `<i class="led on"></i>更新于 ${new Date().toLocaleTimeString("zh-CN",{timeZone:META.tz || undefined,hour12:false})}`;
-      renderList();
+      renderList(true);
     };
     if (quiet) keepVisibleServer(paint);
     else paint();
@@ -3378,9 +3923,14 @@ function openSettings() {
     </div>
     <div class="card">
       <h3>外观</h3>
-      <p class="hint" style="margin-bottom:12px">跟随系统时，手机或电脑切换深色模式，面板会自动跟着变。</p>
+      <p class="hint" style="margin-bottom:12px">首页也可随时切换主题，选择只保存在当前浏览器。</p>
+      <div id="skinSeg" role="group" aria-label="面板主题">${Object.entries(window.__skin?.names || {}).map(([key,label]) =>
+        `<button class="btn" data-skin-opt="${key}" aria-pressed="${key===currentSkin()}"><i></i>${label}</button>`).join("")}</div>
+      <div class="classic-pref">
+      <p class="hint" style="margin:16px 0 8px">经典主题的明暗模式在设备间同步。</p>
       <div class="seg" id="themeSeg">${[["system", "跟随系统"], ["light", "白天"], ["dark", "夜间"]].map(([k, v]) =>
         `<button data-theme-opt="${k}" class="${window.__theme.get() === k ? "on" : ""}">${v}</button>`).join("")}</div>
+      </div>
     </div>
     <div class="card">
       <h3>服务器管理</h3>
@@ -3488,6 +4038,7 @@ function openSettings() {
   });
   renderOrder();
   const themeMeta = META;
+  $("#skinSeg").querySelectorAll("button").forEach(b => b.onclick = () => window.__skin.set(b.dataset.skinOpt));
   function selectTheme(value) {
     window.__theme.set(value);
     $("#themeSeg")?.querySelectorAll("button").forEach(x => x.classList.toggle("on", x.dataset.themeOpt === value));
@@ -3570,7 +4121,10 @@ function applySiteName(name) {
   document.title = name;
   const m = document.querySelector('meta[name="apple-mobile-web-app-title"]'); if (m) m.content = name;
 }
+const initialMeta = META;
 fetch("/api/site").then(r => r.json()).then(j => {
+  // 登录后的 /api/meta 及用户随后保存的设置优先于启动时的公开信息。
+  if (META !== initialMeta) return;
   applySiteName(j.name);
   // 主题以面板保存的为准，换设备、换浏览器也一致
   if (j.theme && j.theme !== window.__theme.get()) window.__theme.set(j.theme);
@@ -3628,9 +4182,11 @@ $("#loginForm").onsubmit = async e => {
   } catch (err) { $("#loginErr").textContent = err.message; }
 };
 initAtlas();
+initSkins();
 $("#bandTile").onclick = () => {
   const panel = $("#trendPanel");
   panel.hidden = !panel.hidden;
+  classicTrend = !panel.hidden;
   $("#bandTile").setAttribute("aria-expanded",String(!panel.hidden));
   $("#bandTile").title = panel.hidden ? "展开网络速率趋势" : "收起网络速率趋势";
   if (!panel.hidden) loadTrend();
@@ -3643,7 +4199,6 @@ $("#period").querySelectorAll("button").forEach(b=>b.onclick = () => {
   loadTrend();
 });
 $("#layout").querySelectorAll("button").forEach(b=>b.onclick = () => changeLayout(b.dataset.layout));
-try { if (localStorage.getItem("vt-layout") === "compact") changeLayout("compact"); } catch(e) {}
 $("#rangeBtn").onclick = openRange;
 $("#settingsBtn").onclick = openSettings;
 $("#sheet").onclick = e => { if (e.target.id === "sheet") closeSheet(); };

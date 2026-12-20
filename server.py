@@ -166,6 +166,8 @@ try:
     TZ = ZoneInfo(TZ_NAME)
 except Exception:
     print(f"[warn] 无法加载时区 {TZ_NAME}，改用 UTC+8")
+    # IANA 的 Etc/GMT 符号与 UTC 偏移相反。让浏览器使用与统计相同的固定时区。
+    TZ_NAME = "Etc/GMT-8"
     TZ = timezone(timedelta(hours=8))
 
 DB_LOCK = threading.Lock()

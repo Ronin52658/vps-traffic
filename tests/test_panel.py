@@ -26,6 +26,15 @@ BASE_TZ = timezone(timedelta(hours=8))
 T = int(datetime(2026, 12, 1, 0, 0, tzinfo=BASE_TZ).timestamp())
 
 
+class TimezoneTests(unittest.TestCase):
+    def test_invalid_timezone_reports_fixed_utc_plus_eight_to_browser(self):
+        panel = importlib.util.module_from_spec(spec)
+        with patch.dict(os.environ, VT_TZ="Invalid/Zone", VT_TG_CHAT="", VT_TG_TOKEN=""):
+            spec.loader.exec_module(panel)
+        self.assertEqual(panel.TZ_NAME, "Etc/GMT-8")
+        self.assertEqual(panel.TZ.utcoffset(None), timedelta(hours=8))
+
+
 class PanelTests(unittest.TestCase):
     def setUp(self):
         folder = Path(tempfile.gettempdir()) / ("vt-test-" + secrets.token_hex(12))
