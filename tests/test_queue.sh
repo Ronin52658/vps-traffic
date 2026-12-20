@@ -33,4 +33,78 @@ set -- $(pick_samples)
 sent_count=$1 sent_last=$4
 ack_samples
 [ "$(wc -l < "$STATE" | tr -d ' ')" = 1 ]
+# 旧 Agent 在大于 50 TiB 的首条记录上卡住。模拟跨小时、上下行不同比例和重启。
+limit=54975581388800
+seq=2 sample_at=3604
+{ state_header; echo '1 3598 3602 109951162777600 19'; echo '2 3602 3604 7 2'; } > "$STATE"
+prepare_batch
+[ "$batch" = "1 $limit 9 1 [[1,3598,3600,$limit,9]]" ]
+first_batch=$batch
+. "$tmp/functions"
+prepare_batch
+[ "$batch" = "$first_batch" ]
+[ "$seq" = 3 ]
+sent_count=1 sent_last=1
+ack_samples
+[ "$(pick_samples)" = '1 7 2 2 [[2,3602,3604,7,2]]' ]
+sent_last=2
+ack_samples
+[ "$(pick_samples)" = "1 $limit 10 3 [[3,3600,3602,$limit,10]]" ]
+sent_last=3
+ack_samples
+# 超长采样按结束点入账，极端大数每次只多占一行，精度超过 awk 浮点范围。
+sample_start=3604 sample_at=10800 d_rx=100 d_tx=100000000000000001
+queue_sample
+prepare_batch
+[ "$batch" = "1 100 $limit 4 [[4,10800,10800,100,$limit]]" ]
+[ "$(tail -1 "$STATE")" = "5 10800 10800 0 $((d_tx-limit))" ]
+[ "$(wc -l < "$STATE" | tr -d ' ')" = 3 ]
+# 第 129 条之后也不能把无时长字节并入下一条有效测速。
+seq=130
+{ state_header; awk 'BEGIN{for(i=1;i<=128;i++) print i,i-1,i,1,1}'; echo '129 128 128 9 0'; echo '130 128 130 4 2'; } > "$STATE"
+sample_start=130 sample_at=131 d_rx=1 d_tx=100000000000000001
+queue_sample
+sample_start=131 sample_at=132 d_rx=1 d_tx=1
+queue_sample
+[ "$(sed -n '130p' "$STATE")" = '129 128 128 9 0' ]
+[ "$(sed -n '131p' "$STATE")" = '130 128 130 4 2' ]
+[ "$(sed -n '132p' "$STATE")" = '131 130 131 1 100000000000000001' ]
 echo "PASS queue"
+
+# 临时失去自动路由，不应重置网卡的最后一次有效计数。
+date() { echo "$clock"; }
+read_counters() { [ -n "$1" ] && echo "$counters"; }
+ifc=eth0 s_ifc=eth0 last_rx=100 last_tx=10 sample_at=100 pend_rx=0 pend_tx=0
+ifc="" clock=105 counters=""
+if sample_network; then exit 1; fi
+ifc=eth0 clock=110 counters="190 50"
+sample_network
+[ "$sample_start $sample_at $d_rx $d_tx" = '100 110 90 40' ]
+ifc=eth1 clock=120 counters="290 80"
+sample_network
+[ "$sample_start $sample_at $d_rx $d_tx" = '120 120 0 0' ]
+clock=125
+sample_network
+[ "$sample_start $sample_at $d_rx $d_tx" = '120 125 0 0' ]
+last_rx=999999999999999999 counters="1000000000000000001 80" clock=130
+sample_network
+[ "$d_rx $d_tx" = "2 0" ]
+counter_ok 9223372036854775807
+if counter_ok 9223372036854775808; then exit 1; fi
+echo "PASS interface"
+
+sed -n '/^sample_cpu() {/,/^}/p' agent.sh > "$tmp/functions"
+. "$tmp/functions"
+read_cpu() { echo "$core"; }
+cpu_t="" cpu_i="" core="100 50"
+sample_cpu
+[ "$cpu" = null ]
+core="200 70"
+sample_cpu
+[ "$cpu" = 80.0 ]
+sample_cpu
+[ "$cpu" = null ]
+core="300 170"
+sample_cpu
+[ "$cpu" = 0.0 ]
+echo "PASS CPU"

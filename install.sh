@@ -4,7 +4,7 @@
 #   安装：sh install.sh --ref <提交> --server <面板> --token <TOKEN> [--iface eth0] [--interval 3]
 #   连不上 GitHub 时：
 #     --agent-file ./agent.sh   用手动传上来的 agent.sh（同样校验 SHA256，不联网下载）
-#     --mirror <前缀>           经镜像下载，例如 --mirror https://ghfast.top/（下载后同样校验 SHA256，镜像改不了内容）
+#     --mirror <前缀>           经镜像下载，例如 --mirror https://gh-proxy.com/（下载后同样校验 SHA256）
 #   升级：sh install.sh --ref <提交> --upgrade   沿用这台机器原来的面板地址、Token、网卡和间隔，
 #         所有 VPS 可以用同一条命令批量升级
 #   卸载：sh install.sh --uninstall
@@ -12,7 +12,7 @@ set -e
 
 # agent.sh 的 SHA256：agent.sh 每次修改后用 sh tools/pin_agent.sh hash 更新
 REPO="Ronin52658/vps-traffic"
-AGENT_SHA256="dd0cb44bf0b30a30294233966ba17facda2e7f5dccd39a10f1c911f0b4f84c2b"
+AGENT_SHA256="166be29f9836e53979eee23cc63d3dea5c7fad37241508703bda25e06ba671a5"
 
 SERVER="" TOKEN="" IFACE="auto" INTERVAL=3 UNINSTALL=0 REF="" AGENT_FILE="" MIRROR="" UPGRADE=0
 while [ $# -gt 0 ]; do
@@ -57,19 +57,24 @@ fi
 printf '%s' "$SERVER" | grep -Eq '^https?://[]A-Za-z0-9.:[-]+(/[A-Za-z0-9._~/-]*)?$' || { echo "--server 格式不对：$SERVER"; exit 1; }
 printf '%s' "$TOKEN" | grep -Eq '^[A-Za-z0-9_-]{16,128}$' || { echo "--token 格式不对"; exit 1; }
 printf '%s' "$IFACE" | grep -Eq '^[A-Za-z0-9_.@:-]{1,15}$' || { echo "--iface 格式不对：$IFACE"; exit 1; }
-printf '%s' "$INTERVAL" | grep -Eq '^[0-9]{1,3}$' || { echo "--interval 须为数字"; exit 1; }
+printf '%s' "$INTERVAL" | grep -Eq '^[0-9]{1,3}$' &&
+  [ "$INTERVAL" -ge 1 ] && [ "$INTERVAL" -le 300 ] || { echo "--interval 须为 1–300 秒"; exit 1; }
 if [ -n "$AGENT_FILE" ]; then
   [ -f "$AGENT_FILE" ] || { echo "找不到 $AGENT_FILE"; exit 1; }
 else
   # 只接受完整的 40 位提交哈希，不接受分支或标签（分支内容会变）
   printf '%s' "$REF" | grep -Eq '^[0-9a-f]{40}$' || { echo "需要 --ref <40 位提交哈希>（或用 --agent-file 指定手动上传的 agent.sh）"; exit 1; }
   [ -z "$MIRROR" ] || printf '%s' "$MIRROR" | grep -Eq '^https://[A-Za-z0-9.:/_-]+/$' \
-    || { echo "--mirror 须为 https:// 开头、/ 结尾的地址，例如 https://ghfast.top/"; exit 1; }
+    || { echo "--mirror 须为 https:// 开头、/ 结尾的地址，例如 https://gh-proxy.com/"; exit 1; }
 fi
 command -v sha256sum >/dev/null 2>&1 || { echo "缺少 sha256sum（coreutils）"; exit 1; }
 
 fetch() {
-  if command -v curl >/dev/null 2>&1; then curl -fsSL --proto '=https' --tlsv1.2 -o "$2" "$1"; else wget -q --https-only -O "$2" "$1"; fi
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 5 -m 20 -o "$2" "$1"
+  else
+    wget -q --https-only -T 15 -t 1 -O "$2" "$1"
+  fi
 }
 
 # 先下载到临时文件并校验，通过后才替换正在用的 agent.sh
@@ -169,11 +174,14 @@ EOF
 chmod 644 /etc/systemd/system/vps-traffic-agent.service
 systemctl daemon-reload
 systemctl enable vps-traffic-agent >/dev/null 2>&1
-systemctl restart vps-traffic-agent
-sleep 2
-state=$(systemctl is-active vps-traffic-agent)
-echo "安装完成，状态：$state（以普通用户 + 只读沙箱运行）"
-if [ "$state" != "active" ]; then
-  echo "启动失败，最近日志："
-  journalctl -u vps-traffic-agent -n 20 --no-pager 2>/dev/null
+state=""
+if systemctl restart vps-traffic-agent; then
+  sleep 2
+  state=$(systemctl is-active vps-traffic-agent || true)
 fi
+if [ "$state" != "active" ]; then
+  echo "Agent 启动失败（${state:-重启或状态查询失败}），最近日志：" >&2
+  journalctl -u vps-traffic-agent -n 20 --no-pager >&2 || true
+  exit 1
+fi
+echo "安装完成，状态：$state（以普通用户 + 只读沙箱运行）"

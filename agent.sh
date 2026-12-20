@@ -159,18 +159,24 @@ mount_loop() {
   done
 }
 
-# 动态指标：CPU、负载、内存、Swap、硬盘、连接数、进程数、运行时间
-# 结果写进变量 sys，必须在当前 shell 里调用（不能用 $(...)）：CPU 使用率要和上一次的计数比较，
-# 上一次的计数存在 cpu_t/cpu_i 里，放进子 shell 就丢了，CPU 会一直是 0
-build_sys() {
+# 首次读取或无可用的时钟增量时，CPU 缺测，不能按 0% 计入分钟平均。
+sample_cpu() {
   set -- $(read_cpu)
+  cpu=null
+  if [ "$#" -ne 2 ] || ! num_ok "$1" || ! num_ok "$2"; then
+    cpu_t="" cpu_i=""
+    return
+  fi
   if [ -n "$cpu_t" ] && [ "$1" -gt "$cpu_t" ]; then
     # iowait 计数偶尔倒退，结果夹到 0–100
     cpu=$(awk -v a=$(($1 - cpu_t)) -v b=$(($2 - cpu_i)) 'BEGIN{v=100*(a-b)/a; if(v<0)v=0; if(v>100)v=100; printf "%.1f", v}')
-  else
-    cpu=0
   fi
   cpu_t=$1 cpu_i=$2
+}
+
+# 动态指标：必须在当前 shell 里调用，保留 cpu_t 和 cpu_i 供下次比较。
+build_sys() {
+  sample_cpu
   read -r l1 l2 l3 _ < /proc/loadavg
   read -r up _ < /proc/uptime
   up=${up%.*}
@@ -331,7 +337,9 @@ queue_sample() {
         NF!=5 || /[^0-9 ]/ {next}
         NR<=129 {print; next}
         function flush() {if (n) printf "%s %s %s %.0f %.0f\n", n,a,b,r,t}
-        {if (n && int($3/60)==int(b/60) && $2==b && r+$4<54975581388800 && t+$5<54975581388800) {
+        # 超限样本原样保留，避免 awk 对大整数取整；轮到队首时再由 shell 拆分。
+        $4>54975581388800 || $5>54975581388800 {flush(); n=0; print; next}
+        {if (n && b>a && $3>$2 && $3-a<=3600 && int($3/60)==int(b/60) && $2==b && r+$4<54975581388800 && t+$5<54975581388800) {
            b=$3; r+=$4; t+=$5; n=$1
          } else {flush(); n=$1; a=$2; b=$3; r=$4; t=$5}}
         END {flush()}' "$STATE" || return 1
@@ -350,6 +358,64 @@ pick_samples() {
     END {if (!n) exit 1; printf "%d %.0f %.0f %s [%s]\n",n,r,t,last,list}' "$STATE"
 }
 
+# Agent 长期停机可能积累单条超过 50 TiB 的样本，旧队列也可能已经卡在这里。
+# 只在无法发送队首时拆一条。第一段沿用原序号，余量追加到队尾，不改动其余样本。
+split_head() {
+  {
+    read -r header && read -r head_id begin end down up_bytes
+  } < "$STATE" || return 1
+  for value in "$head_id" "$begin" "$end"; do num_ok "$value" || return 1; done
+  counter_ok "$down" && counter_ok "$up_bytes" || return 1
+  limit=54975581388800
+  peak=$down
+  if [ "$up_bytes" -gt "$peak" ]; then peak=$up_bytes; fi
+  [ "$peak" -gt "$limit" ] || return 1
+  span=$((end - begin))
+  if [ "$span" -gt 0 ] && [ "$span" -le 3600 ] && [ "$peak" -le $((limit * span)) ]; then
+    # 有效时段按比例取可容纳的完整秒数。乘积不超过 50 TiB × 3600，避免浮点舍入。
+    seconds=$((limit * span / peak))
+    cut=$((begin + seconds))
+    first_down=$((down * seconds / span))
+    first_up=$((up_bytes * seconds / span))
+  else
+    # 超长、时间无效或单秒就超限：按截止点入账，不能伪造测速时长。
+    begin=$end cut=$end first_down=$down first_up=$up_bytes
+    if [ "$down" -gt "$limit" ]; then first_down=$limit; fi
+    if [ "$up_bytes" -gt "$limit" ]; then first_up=$limit; fi
+  fi
+  seq=$((seq + 1))
+  {
+    state_header &&
+    printf '%s %s %s %s %s\n' "$head_id" "$begin" "$cut" "$first_down" "$first_up" &&
+    tail -n +3 "$STATE" &&
+    printf '%s %s %s %s %s\n' "$seq" "$cut" "$end" "$((down-first_down))" "$((up_bytes-first_up))"
+  } > "$STATE.tmp" && mv "$STATE.tmp" "$STATE"
+}
+
+prepare_batch() {
+  batch=$(pick_samples) || { split_head && batch=$(pick_samples); }
+}
+
+# 只在读到有效计数后更新网卡基准，避免短暂探测失败时丢掉同一张网卡的增量。
+sample_network() {
+  set -- $(read_counters "$ifc")
+  [ "$#" -eq 2 ] && counter_ok "$1" && counter_ok "$2" || return 1
+  sample_start=$sample_at
+  sample_at=$(date +%s)
+  if [ -z "$last_rx" ] || [ "$s_ifc" != "$ifc" ]; then
+    # 新网卡的首个样本没有可比较的基准，不能记为有效零速率。
+    d_rx=0 d_tx=0 sample_start=$sample_at
+  else
+    # 计数器变小代表重开机或网卡重建，直接以当前值为增量。
+    if [ "$1" -ge "$last_rx" ]; then d_rx=$(($1 - last_rx)); else d_rx=$1; fi
+    if [ "$2" -ge "$last_tx" ]; then d_tx=$(($2 - last_tx)); else d_tx=$2; fi
+  fi
+  s_ifc=$ifc last_rx=$1 last_tx=$2
+  d_rx=$((pend_rx + d_rx)) d_tx=$((pend_tx + d_tx))
+  pend_rx=0 pend_tx=0
+  [ "$sample_start" -gt 0 ] || sample_start=$sample_at
+}
+
 ack_samples() {
   { state_header && tail -n "+$((sent_count + 2))" "$STATE"; } > "$STATE.tmp" &&
     mv "$STATE.tmp" "$STATE" || return 1
@@ -359,11 +425,16 @@ ack_samples() {
 }
 
 num_ok() { case "$1" in ''|*[!0-9]*) return 1 ;; esac; [ ${#1} -le 18 ]; }
+# 长期运行的网卡累计值可能达到 19 位，仍可在有符号 64 位范围内精确相减。
+counter_ok() {
+  case "$1" in ''|*[!0-9]*) return 1 ;; esac
+  [ ${#1} -le 18 ] || { [ ${#1} -eq 19 ] && [ "$1" -ge 0 ] 2>/dev/null && [ "$1" -le 9223372036854775807 ] 2>/dev/null; }
+}
 s_ifc="" last_rx="" last_tx="" pend_rx=0 pend_tx=0 stream="" seq=0 sample_at=0 have_queue=0
 if [ -f "$STATE" ]; then
   read -r s_ifc last_rx last_tx pend_rx pend_tx stream seq sample_at < "$STATE"
 fi
-num_ok "$last_rx" && num_ok "$last_tx" || { last_rx=""; last_tx=""; }
+counter_ok "$last_rx" && counter_ok "$last_tx" || { last_rx=""; last_tx=""; }
 num_ok "$pend_rx" && num_ok "$pend_tx" || { pend_rx=0 pend_tx=0; }
 if printf '%s' "$stream" | grep -Eq '^[0-9a-f]{32}$' && num_ok "$seq" && num_ok "$sample_at"; then
   have_queue=1
@@ -385,28 +456,9 @@ mount_loop &
 
 while :; do
   if [ "$IFACE" = "auto" ]; then ifc=$(detect_iface); else ifc=$IFACE; fi
-  # 网卡变了：重新记基准，不计算差值
-  if [ -n "$s_ifc" ] && [ "$s_ifc" != "$ifc" ]; then last_rx=""; last_tx=""; fi
-  s_ifc=$ifc
-
-  set -- $(read_counters "$ifc")
-  if [ $# -eq 2 ]; then
-    cur_rx=$1 cur_tx=$2
-    if [ -z "$last_rx" ]; then
-      d_rx=0 d_tx=0
-    else
-      # 计数器变小代表重开机或网卡重建，直接以当前值为增量
-      if [ "$cur_rx" -ge "$last_rx" ]; then d_rx=$((cur_rx - last_rx)); else d_rx=$cur_rx; fi
-      if [ "$cur_tx" -ge "$last_tx" ]; then d_tx=$((cur_tx - last_tx)); else d_tx=$cur_tx; fi
-    fi
-    last_rx=$cur_rx last_tx=$cur_tx
-    d_rx=$((pend_rx + d_rx)) d_tx=$((pend_tx + d_tx))
-    pend_rx=0 pend_tx=0
-    sample_start=$sample_at
-    sample_at=$(date +%s)
-    [ "$sample_start" -gt 0 ] || sample_start=$sample_at
+  if sample_network; then
     queue_sample || { echo "无法保存待上报流量" >&2; exit 1; }
-    batch=$(pick_samples) || { echo "无法读取待上报流量" >&2; exit 1; }
+    prepare_batch || { echo "无法读取待上报流量" >&2; exit 1; }
     read -r sent_count sent_rx sent_tx sent_last samples <<EOF
 $batch
 EOF
