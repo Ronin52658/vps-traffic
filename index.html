@@ -88,7 +88,7 @@ label{display:grid;gap:6px;font-size:13px;color:var(--muted);min-width:0}
 .led{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:7px;vertical-align:2px;background:var(--danger)}
 .led.on{background:var(--ok)}
 /* 顶栏 */
-header,.brand,.header-tools,.headline,.toolbar,.row-head,.server-id,.live-speed,.transfer,.status{display:flex;align-items:center}
+header,.brand,.header-tools,.headline,.toolbar,.row-head,.server-id,.live-speed,.status{display:flex;align-items:center}
 header,.headline,.toolbar,.row-head{justify-content:space-between;gap:12px}
 header{min-height:80px;border-bottom:1px solid var(--line);margin-bottom:22px;padding:14px 0}
 .brand{gap:12px;min-width:0}
@@ -308,17 +308,18 @@ em.unit{font:500 13px/1.3 "Segoe UI",sans-serif;color:var(--muted);margin-left:5
 .res>div{min-width:0}
 .res .k{flex-wrap:wrap;gap:0 3px}
 .quota .sub{font-size:11.5px;display:flex;justify-content:space-between;gap:5px;flex-wrap:wrap}
-.transfer{border-top:1px solid var(--line);padding-top:7px;margin-top:auto;justify-content:center;font-size:13px;line-height:1.3}
-.transfer b{display:flex;align-items:center;justify-content:center;width:min(50%,128px);white-space:nowrap;font-weight:600}
-.transfer b+b{border-left:1px solid var(--line)}
+.transfer{display:grid;grid-template-columns:repeat(2,minmax(0,210px));justify-content:center;border-top:1px solid var(--line);padding-top:8px;margin-top:auto;font-size:13px;line-height:1.3}
+.transfer>span{display:grid;grid-template-columns:min(100%,106px);justify-content:center;gap:2px;padding-inline:5px}
+.transfer>span+span{border-left:1px solid var(--line)}
+.transfer small{color:var(--muted);font-size:11px}
+.transfer b{display:flex;align-items:center;white-space:nowrap;font-weight:600}
 .list.compact{grid-template-columns:1fr;gap:8px}
 .compact .row{display:grid;align-items:center;grid-template-columns:minmax(0,.8fr) minmax(0,1.15fr) minmax(286px,1.15fr) auto;gap:24px;padding:13px 18px}
 .compact .row-head{flex-direction:column;gap:3px;align-items:flex-start}
-.compact .transfer{border:0;margin:0;padding:0;min-width:126px}
+.compact .transfer{border:0;margin:0;padding:0;min-width:0}
 .compact .machine:not(:has(.warn)){display:none}
-@media(min-width:1041px),(min-width:706px) and (max-width:900px){
-  .compact .transfer{flex-direction:column;gap:3px}
-  .compact .transfer b{width:100%;justify-content:flex-start;border:0}
+@media(min-width:1041px){
+  .compact .transfer{width:232px;font-size:12px}
 }
 .compact .identity,.compact .server-id{max-width:100%}
 .compact .res{--resource-gap:12px}
@@ -877,6 +878,14 @@ function peakBandwidth(s) {
   </div>`;
 }
 
+function transferColumn(label, down, up) {
+  return `<span>
+    <small>${label}</small>
+    <b class="rx" aria-label="${label}下行 ${down}">${downIcon}${down}</b>
+    <b class="tx" aria-label="${label}上行 ${up}">${upIcon}${up}</b>
+  </span>`;
+}
+
 function card(s) {
   const y = s.online ? s.sys : null, i = s.info || {}, k = cycleInfo(s);
   const memP = hasUsage(y?.mem_used, y?.mem_total) ? pctOf(y.mem_used, y.mem_total) : null;
@@ -912,8 +921,8 @@ function card(s) {
       ${peakBandwidth(s)}
     </div>
     <div class="transfer">
-      <b class="rx" title="实时下行 · 本周期已下载 ${fb(k.c.rx)}">${downIcon}${s.online ? fr(s.rate_rx) : "—"}</b>
-      <b class="tx" title="实时上行 · 本周期已上传 ${fb(k.c.tx)}">${upIcon}${s.online ? fr(s.rate_tx) : "—"}</b>
+      ${transferColumn("实时网速", s.online ? fr(s.rate_rx) : "—", s.online ? fr(s.rate_tx) : "—")}
+      ${transferColumn("本周期累计", fb(k.c.rx), fb(k.c.tx))}
     </div>
   </button>`;
 }
