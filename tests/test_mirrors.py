@@ -31,6 +31,11 @@ systemctl() {
   [ "$MODE" != stopped ]
 }
 sh() {
+  if [ "$#" -eq 1 ]; then
+    cmp "$1" update.sh || exit 77
+    echo "EXEC update.sh"
+    return "$INSTALL_RC"
+  fi
   cmp "$1" install.sh || exit 77
   case "$2" in
     --ref) [ "$3" = "$COMMIT" ] || exit 77 ;;
@@ -64,6 +69,8 @@ request() {
   esac
   requested=${url##*/}
   case "$MODE:$source:$requested" in
+    partial:*:update.sh) echo 'partial' > "$out"; return 4 ;;
+    empty:*:update.sh) : > "$out"; return 0 ;;
     outage:*|split:primary:install.sh|update:direct:*|retry:primary:*) return 6 ;;
     split:backup:agent.sh) return 28 ;;
     badinstall:*:install.sh|split:primary:agent.sh|corrupt:*:agent.sh|update:primary:install.sh)
@@ -150,6 +157,16 @@ class MirrorTests(unittest.TestCase):
         text = self.simulate(self.update, mirror=PRIMARY, mode="retry")
         self.assertEqual(text.count("GET "+PRIMARY), 3)
         self.assertIn("EXEC --upgrade", text)
+
+    def test_documented_download(self):
+        script = next(line for line in Path("README.md").read_text(encoding="utf8").splitlines()
+                      if line.startswith("( ") and "/main/update.sh" in line)
+        self.assertIn("#   " + script, Path("update.sh").read_text(encoding="utf8"))
+        for mode, code in [("outage",6), ("partial",4), ("empty",1)]:
+            with self.subTest(mode=mode):
+                self.assertNotIn("EXEC ", self.simulate(script, mode=mode, status=code))
+        for code in (0, 42):
+            self.assertIn("EXEC update.sh", self.simulate(script, rc=code, status=code))
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

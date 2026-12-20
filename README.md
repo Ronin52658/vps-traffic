@@ -92,11 +92,12 @@ echo "<install.sh 的 SHA256>  $f" | sha256sum -c - && sh "$f" --ref <提交> --
 Agent 版本和面板固定的版本不一致时，首页卡片显示“Agent 需更新”。在要升级的 VPS 上以 root 运行（可以用终端工具的“发送到所有会话”批量执行）：
 
 ```sh
-wget -qO- https://raw.githubusercontent.com/Ronin52658/vps-traffic/main/update.sh | sh
+( f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -T 20 -t 1 -O "$f" https://raw.githubusercontent.com/Ronin52658/vps-traffic/main/update.sh && [ -s "$f" ] && sh "$f" )
 ```
 
 - 读取 main 分支的 `agent_pin.json`，下载固定提交的 install.sh 并校验后以 `--upgrade` 运行；面板地址、Token、网卡、间隔沿用原配置，流量数据不受影响。
-- `update.sh` 和面板镜像批量命令在版本相同时检查服务状态。服务正常则跳过，未运行或无法查询时返回非零退出码并提示检查 `systemctl status vps-traffic-agent`，不会自动启动已停止的服务。`update.sh` 支持 `FORCE=1` 强制重装（`... | FORCE=1 sh`）。
+- 这条命令只在下载成功且文件非空时执行，结束后清理临时文件。旧写法 `wget … | sh` 在下载失败时可能返回成功。需要强制重装时把末尾的 `sh "$f"` 换成 `FORCE=1 sh "$f"`。
+- `update.sh` 和面板镜像批量命令在版本相同时检查服务状态。服务正常则跳过，未运行或无法查询时返回非零退出码并提示检查 `systemctl status vps-traffic-agent`，不会自动启动已停止的服务。
 - 从旧版 root 服务升级时保留待上报数据，交由 systemd 在启用 DynamicUser 时迁移状态目录。如果新旧两个实际目录并存，安装会提前中止，请备份并核对两边的状态。
 - `update.sh` 启动后先从 GitHub 原始文件服务获取版本清单，失败时改用 GitHub API。脚本文件依次尝试 GitHub 直连、`gh-proxy.com`、`ghproxy.net`。内置备用镜像仅提供脚本，校验值来自版本清单。显式设置 `MIRROR` 会优先从该地址读取清单和脚本，仅可指定自己信任的 HTTPS 前缀。
 - **无法下载 update.sh 或版本清单时**，打开任一节点的“设置”→“VPS 连不上 GitHub？”→“方法二”→“复制批量升级命令”，在已安装 Agent 的 VPS 上执行。这个命令使用当前面板固定的版本和校验值，不含节点 Token，可发给多个会话。各台机器保留原配置，版本相同则跳过。请先确认面板指定的是要部署的版本。
@@ -313,7 +314,11 @@ Agent 在发送前将样本和网卡计数一起保存，收到成功确认后�
 
 ## 本地回归测试
 
-在仓库根目录执行以下命令。测试使用临时数据和模拟请求，不需要启动面板。
+在仓库根目录执行 `python3 tools/check.py --rounds 2`。默认跑一轮，多轮时逐轮增加跨月积压测试的随机种子。失败会返回非零状态并输出种子，可用 `python3 tools/check.py --seed 8548142` 指定起始种子复现。测试使用临时数据和模拟请求，不需要启动面板。
+
+需要 Python 3.9 以上、时区数据、Node.js 20 以上和常用 POSIX 命令。Windows 下可将 `BUSYBOX` 环境变量设为 BusyBox 可执行文件的绝对路径。检查器还会校验脚本哈希、Shell 语法、演示页是否与源码同步。修改界面后先运行 `python3 demo/build_demo.py`。检查器只做本地验证，不会安装服务或推送代码。
+
+也可单独执行以下测试。
 
 ```sh
 python3 tests/test_panel.py
@@ -332,5 +337,7 @@ sh tests/test_latency.sh
 ## 已知限制
 
 - 只统计一张网卡，Docker / TUN 等虚拟网卡不计入
+- 断网时，Agent 保留最前面的 128 条待确认样本。后续连续样本只在整个时间段都属于同一分钟时才会合并。合并保留字节总量，无法还原分钟内的瞬时峰值或手动重置点两侧的精确流量。
+- 小时统计按实际时区变化切分，包括非整点的夏令时跳转。以往已经错分的小时汇总缺少原始样本，升级不会重算。
 - 旧版 Agent 没有样本序号和采样时间，重试仍可能重复计量，跨周期补报会计入新周期。新版跨边界分摊是按时间估算，不能还原采样间隔内的瞬时流量变化。
 - `/proc` 开了 `hidepid` 时进程数只统计到 Agent 自己；少数容器里“虚拟化”一栏可能为空

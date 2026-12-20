@@ -795,7 +795,7 @@ def send_status_lines(head, lines):
         tg_send(head + page + "\n" + "\n".join(chunk))
 
 
-def flush_recovered():
+def flush_recovered(now=None):
     if not _RECOVERED:
         return
     # 合并期间节点可能改名、关闭通知或被删除。按当前设置和名称重新筛选。
@@ -805,9 +805,10 @@ def flush_recovered():
             return
         site = get_site_name_conn(conn)
         for sid, elapsed in _RECOVERED.items():
-            row = conn.execute("SELECT name FROM servers WHERE id=? AND notify_offline=1 AND alive_state='online'",
-                               (sid,)).fetchone()
-            if row:
+            row = conn.execute("""SELECT name,last_seen,last_interval FROM servers
+                                  WHERE id=? AND notify_offline=1 AND alive_state='online'""", (sid,)).fetchone()
+            # 检查线程可能因休眠延迟，数据库中的在线标记此时还未更新。
+            if row and (now is None or now - row["last_seen"] <= offline_after(row["last_interval"])):
                 items.append((row["name"], elapsed))
     if not items:
         return
@@ -819,7 +820,7 @@ def flush_recovered():
 
 
 def check_alive(now):
-    flush_recovered()
+    flush_recovered(now)
     limit = offline_after()
     if now - START_TIME < limit + 15:
         return
@@ -1098,19 +1099,42 @@ def report_samples(conn, sid, body, now, rx, tx):
     return result, (peak_rx, peak_tx), (measured_rx, measured_tx, elapsed), cursor
 
 
+def offset_change(lo, hi):
+    """在偏移量不同的两个时间戳之间寻找第一个使用新偏移量的秒。"""
+    old = datetime.fromtimestamp(lo, TZ).utcoffset()
+    while hi - lo > 1:
+        mid = (lo + hi) // 2
+        if datetime.fromtimestamp(mid, TZ).utcoffset() == old:
+            lo = mid
+        else:
+            hi = mid
+    return hi
+
+
+def hour_slice(start, end):
+    dt = datetime.fromtimestamp(start, TZ)
+    hour = start - dt.minute * 60 - dt.second
+    stop = min(end, hour + 3600)
+    # 有些时区在非整点拨钟，或只拨半小时。跳变前后分开记，重复小时由 hourly_stats 合并。
+    offset = dt.utcoffset()
+    if hour < start and datetime.fromtimestamp(hour, TZ).utcoffset() != offset:
+        hour = offset_change(hour, start)
+    if stop > start + 1 and datetime.fromtimestamp(stop - 1, TZ).utcoffset() != offset:
+        stop = offset_change(start, stop - 1)
+    return hour, stop
+
+
 def credit_traffic(conn, srv, current, sample):
     """按本地小时和实际周期切分，按秒估算边界两侧的份额，整数余量留给最后一段。"""
     start, end, rx, tx = sample
     sid = srv["id"]
     while True:
-        dt = datetime.fromtimestamp(start, TZ)
-        hour = start - dt.minute * 60 - dt.second
+        hour, stop = hour_slice(start, end)
         cycle = current
         if start < current["start_ts"]:
             cycle = conn.execute("""SELECT * FROM cycles WHERE server_id=? AND start_ts<=?
                                      AND end_ts>? ORDER BY start_ts DESC,id DESC LIMIT 1""",
                                  (sid, start, start)).fetchone() or current
-        stop = min(end, hour + 3600)
         if cycle["end_ts"] is not None and cycle["end_ts"] > start:
             stop = min(stop, cycle["end_ts"])
         if stop < end:
@@ -1162,8 +1186,18 @@ def handle_report(token, body, ip=""):
             conn.execute("UPDATE servers SET alive_state='online' WHERE id=?", (srv["id"],))
             if srv["alive_state"] == "offline" and srv["notify_offline"] and OFFLINE_NOTIFY:
                 after_commit.append(partial(record_recovery, srv["id"], now - srv["last_seen"]))
+        # 满批丢确认后重试，Agent 会重采系统快照并把本次响应当作挂载表、静态信息的确认。
+        # 只接受最新批次的快照，避免更早的重复请求覆盖新数据；历史指标仍按流量批次去重。
+        if samples or body["samples"][-1][0] == cursor["seq"]:
+            raw_sys = body.get("sys")
+            cached = isinstance(raw_sys, dict) and raw_sys.get("mounts") == "cached"
+            sysd = parse_sys(raw_sys, _loads(srv["metrics"]) if cached else None)
+            if sysd:
+                conn.execute("UPDATE servers SET metrics=? WHERE id=?", (json.dumps(sysd), srv["id"]))
+            info = parse_info(body.get("info"))
+            if info:
+                conn.execute("UPDATE servers SET sysinfo=? WHERE id=?", (json.dumps(info, ensure_ascii=False), srv["id"]))
         if not samples:
-            # 满批重试也会收到新间隔，且可能携带新探测结果。流量、速率和系统指标不重复写入。
             conn.execute("UPDATE servers SET last_seen=?, last_interval=? WHERE id=?", (now, interval, srv["id"]))
             return 200, {"ok": True, "interval": interval, "probes": probes_for(conn, srv["id"])}
         rx, tx, elapsed = measured
@@ -1185,12 +1219,8 @@ def handle_report(token, body, ip=""):
                       srv["peak_tx"] if peak_tx is None else max(peak_tx, srv["peak_tx"] or 0), srv["id"]))
         if ip:
             note_ip(conn, srv, ip, now, after_commit)
-        raw_sys = body.get("sys")
-        cached = isinstance(raw_sys, dict) and raw_sys.get("mounts") == "cached"
-        sysd = parse_sys(raw_sys, _loads(srv["metrics"]) if cached else None)
         point = None
         if sysd:
-            conn.execute("UPDATE servers SET metrics=? WHERE id=?", (json.dumps(sysd), srv["id"]))
             m = now - now % 60
             # n 只计有效 CPU 样本。其他指标照常记录，实测 0% 也应计入均值。
             conn.execute("""INSERT INTO metrics_minute(server_id,ts,cpu_sum,n,load1,mem_used,mem_total,swap_used,swap_total,
@@ -1211,9 +1241,6 @@ def handle_report(token, body, ip=""):
                      "rx_rate": rr if elapsed else None, "tx_rate": rt if elapsed else None,
                      "tcp": sysd["tcp"], "udp": sysd["udp"], "procs": sysd["procs"]}
         after_commit.append(partial(publish_sample, srv["id"], t, point))
-        info = parse_info(body.get("info"))
-        if info:
-            conn.execute("UPDATE servers SET sysinfo=? WHERE id=?", (json.dumps(info, ensure_ascii=False), srv["id"]))
         cyc = conn.execute("SELECT * FROM cycles WHERE id=?", (cyc["id"],)).fetchone()
         check_alert(conn, srv, cyc, after_commit)
         probes = probes_for(conn, srv["id"])
@@ -2676,6 +2703,11 @@ class Handler(BaseHTTPRequestHandler):
                     "reason": r["closed_reason"]} for r in rows])
             if sub == "reset" and method == "POST":
                 cyc = ensure_cycle(conn, srv, now)
+                if now < cyc["start_ts"]:
+                    raise ValueError("当前时间早于周期起点，请先检查面板主机时间")
+                if now == cyc["start_ts"] and not (cyc["rx"] or cyc["tx"]):
+                    # 恰逢自动换期，或同秒重复点击。空周期已满足重置要求。
+                    return self.send_json(200, {"ok": True})
                 close_cycle(conn, cyc, "manual", now)
                 conn.execute("UPDATE cycles SET end_ts=? WHERE id=?", (now, cyc["id"]))
                 open_cycle(conn, srv, now)

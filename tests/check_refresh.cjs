@@ -151,6 +151,36 @@ test("CPU 缺测显示未知，实测零值显示 0.0%",async()=>{
   }
 });
 
+test("缺测的负载、容量、连接和进程不伪造为零，真实零值仍可见",async()=>{
+  const {run,get,queue}=setup();
+  const blank={mem_total:1024,mem_used:null,disk_total:2048,disk_used:null,swap_total:null,load:[null,null,null],tcp:null,udp:null,procs:null};
+  for(const valid of [false,true]) {
+    const sys=valid?{...blank,load:[0,0,0],mem_used:0,disk_used:0,swap_total:0,tcp:0,udp:0,procs:0}:blank;
+    const node={online:true,sys,info:{cpu_model:"model"},cycle:{used:0}};
+    const markup=run("monitorInfo("+JSON.stringify(node)+")");
+    assert.doesNotMatch(markup,/null|undefined|NaN/);
+    assert.ok(markup.includes(valid?"TCP 0，UDP 0":"TCP —，UDP —"));
+    assert.equal(markup.includes("未启用"),valid);
+    assert.equal(markup.includes("0.0%"),valid);
+    const pending=run("CUR=1;loadCharts()");
+    queue.shift().resolve([{ts:10},{...sys,ts:20,load1:sys.load[0]}]);
+    await pending;
+    const labels=[...get("#charts").innerHTML.matchAll(/<b>([^<]+)<\/b><span class="num"[^>]*>([^<]+)<\/span>/g)];
+    const heads=Object.fromEntries(labels.map(m=>[m[1],m[2]]));
+    assert.equal(heads["负载"],valid?"0.00":"—");
+    assert.equal(heads["内存与 Swap"],valid?"0 B / 1.00 KB":"—");
+    assert.equal(heads["进程"],valid?"0":"—");
+    assert.equal(heads["网络连接"],valid?"TCP 0，UDP 0":"TCP —，UDP —");
+  }
+});
+
+test("不完整的内存与磁盘采样不会拉低集群使用率",()=>{
+  const {run,get}=setup();
+  run('const sample=[{sys:{mem_total:1000,disk_total:1000},cycle:{used:0}},{sys:{mem_used:100,mem_total:100,disk_used:90,disk_total:100},cycle:{used:0}}];renderCluster(sample,sample,null)');
+  assert.match(get("#cluster").innerHTML,/>95%<\/b>/);
+  assert.match(get("#highLoad").innerHTML,/1 高载/);
+});
+
 test("网页刷新按设置计时，最快 1 秒，后台暂停",async()=>{
   const {run} = setup();
   run(main.slice(main.indexOf("function startLive()"),main.indexOf('document.addEventListener("visibilitychange"')));
@@ -261,6 +291,61 @@ test("新增服务器只提交一次，旧响应不能替换新节点的安装�
   await first;
   assert.match(get("#addBody").innerHTML,/install-B/);
   assert.doesNotMatch(get("#addBody").innerHTML,/install-A/);
+});
+
+for (const selector of ["#tokenBtn","#resetBtn","#delBtn"]) {
+  test(selector+" 等待服务器响应时禁止重复操作，失败后显示原因并允许重试", async()=>{
+    const {run,get,ctx,form,queue}=serverEditor();
+    ctx.confirm=()=>true; ctx.prompt=()=>"node";
+    run('renderDetail=()=>{};closeSheet=()=>{};tabSettings({id:1,name:"node"},()=>true)');
+    const action=get(selector);
+    const first=action.onclick();
+    action.onclick(); form.onsubmit(submitEvent);
+    assert.equal(queue.length,1);
+    assert.equal(action.disabled,true);
+    queue[0].reject(new Error("offline")); await first;
+    assert.match(get("#toast").textContent,/offline/);
+    assert.equal(action.disabled,false);
+    const second=action.onclick();
+    queue[1].resolve({token:"new"}); await second;
+    if(selector==="#tokenBtn") assert.equal(get("#cmd").textContent,"install-new");
+  });
+}
+
+test("分组和延迟目标的删除、保存互斥，失败后允许重试",async()=>{
+  for (const group of [true,false]) {
+    const {run,get,ctx,queue}=setup();
+    ctx.confirm=()=>true;
+    const f=get(group?"#grpForm":"#latForm"), del=get(group?"#gDel":"#latDel");
+    Object.assign(f,{name:{value:"test"},host:{value:"example.test"},kind:{value:"icmp"},port:{},interval:{value:"60"}});
+    run(group?'GEDIT={id:1};renderGroupForm(document.querySelector("#grpMgr"),GEDIT)':
+      'LATM.data={intervals:[60]};LATM.editing={id:1};renderLatForm(document.querySelector("#latMgr"),LATM.editing)');
+    const first=del.onclick(); del.onclick(); f.onsubmit(submitEvent);
+    assert.equal(queue.length,1);
+    queue[0].reject(new Error("offline")); await first;
+    assert.match(get(group?"#grpErr":"#latErr").textContent,/offline/);
+    const save=f.onsubmit(submitEvent); del.onclick();
+    assert.equal(queue.length,2);
+    queue[1].reject(new Error("retry")); await save;
+    assert.equal(del.disabled,false);
+  }
+});
+
+test("取消重置不写入，离开详情后旧操作的错误不能传给新页面",async()=>{
+  const {run,get,ctx,queue}=serverEditor();
+  ctx.confirm=()=>false;
+  run('tabSettings({id:1,name:"first"},()=>true)');
+  await get("#resetBtn").onclick();
+  assert.equal(queue.length,0);
+  assert.equal(get("#tokenBtn").disabled,false);
+  ctx.confirm=()=>true;
+  const pending=get("#tokenBtn").onclick();
+  run('openSheet("other")');
+  get("#formErr").textContent="different";
+  queue[0].reject(new Error("late"));
+  await pending;
+  assert.equal(get("#formErr").textContent,"different");
+  assert.notEqual(get("#toast").textContent,"late");
 });
 
 test("新增失败可重试，迟到的错误不能写到其他表单",async()=>{

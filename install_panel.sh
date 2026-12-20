@@ -126,6 +126,27 @@ fi
 # 专用系统用户：没有 shell、没有家目录
 id "$USR" >/dev/null 2>&1 || useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "$USR"
 
+# 旧版数据库在 /opt/vps-traffic-panel 里：搬到数据目录
+mkdir -p "$DATA"
+if ls "$DIR"/traffic.db* >/dev/null 2>&1; then
+  # 停服失败时绝不能搬走仍在使用的数据库，也不能提前替换程序文件。
+  if { [ -f "$SVC" ] || [ "$(systemctl show -p LoadState --value vps-traffic-panel)" != "not-found" ]; } &&
+     ! systemctl stop vps-traffic-panel; then
+    echo "旧面板停服失败，已中止数据库迁移。请检查 systemctl status vps-traffic-panel" >&2
+    exit 1
+  fi
+  if [ -f "$DATA/traffic.db" ]; then
+    archive=$(mktemp -d "$DATA/legacy-XXXXXXXX")
+    mv "$DIR"/traffic.db* "$archive/"
+    echo "注意：$DATA 里已有数据库，旧位置的数据库另存到 $archive"
+  else
+    mv "$DIR"/traffic.db* "$DATA/"
+    echo "已把数据库从 $DIR 迁移到 $DATA"
+  fi
+fi
+chown -R "$USR:$USR" "$DATA"
+chmod 700 "$DATA"
+
 # 程序文件：root 所有，面板只能读
 mkdir -p "$DIR/flags" "$DIR/icons"
 rm -f "$DIR/agent.sh" "$DIR/install.sh"   # 旧版由面板提供 Agent 脚本，现改从 GitHub 下载
@@ -134,21 +155,6 @@ cp "$SRC"/flags/* "$DIR/flags/"
 cp "$SRC"/icons/* "$DIR/icons/"
 chown -R root:root "$DIR"
 chmod -R u=rwX,go=rX "$DIR"
-
-# 旧版数据库在 /opt/vps-traffic-panel 里：搬到数据目录
-mkdir -p "$DATA"
-if ls "$DIR"/traffic.db* >/dev/null 2>&1; then
-  systemctl stop vps-traffic-panel 2>/dev/null || true
-  if [ -f "$DATA/traffic.db" ]; then
-    echo "注意：$DATA 里已有数据库，旧位置的数据库改名保留为 $DIR/legacy-*"
-    for f in "$DIR"/traffic.db*; do mv "$f" "$DIR/legacy-$(basename "$f")"; done
-  else
-    mv "$DIR"/traffic.db* "$DATA/"
-    echo "已把数据库从 $DIR 迁移到 $DATA"
-  fi
-fi
-chown -R "$USR:$USR" "$DATA"
-chmod 700 "$DATA"
 
 # 敏感设置（Telegram）放在只有 root 能读的环境文件；旧版写在服务文件里的值自动搬过来
 ENVF=/etc/vps-traffic-panel.env

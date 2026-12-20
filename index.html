@@ -803,7 +803,10 @@ const flagSrc = cc => `/flags/${cc.toLowerCase()}.png`;
 const flag = cc => /^[A-Z]{2}$/.test(cc || "")
   ? `<img src="${flagSrc(cc)}" alt="${cc}" title="${cc}" loading="lazy" onerror="this.outerHTML='<span class=&quot;cc&quot;>${cc}</span>'">` : "";
 const lv = p => p >= 90 ? "lv2" : p >= 70 ? "lv1" : "lv0";
-const pctOf = (u, t) => t > 0 ? u / t * 100 : 0;
+const hasUsage = (u, t) => Number.isFinite(u) && t > 0;
+const pctOf = (u, t) => hasUsage(u,t) ? u / t * 100 : 0;
+const usageText = (u, t, percent = false) => hasUsage(u,t)
+  ? `${fb(u)} / ${fb(t)}` + (percent ? `（${pctOf(u,t).toFixed(1)}%）` : "") : "—";
 const clamp = v => Math.min(100, Math.max(0, v));
 function upText(sec) {
   if (sec == null) return "";
@@ -868,8 +871,8 @@ function peakBandwidth(s) {
 
 function card(s) {
   const y = s.online ? s.sys : null, i = s.info || {}, k = cycleInfo(s);
-  const memP = y?.mem_total ? pctOf(y.mem_used, y.mem_total) : null;
-  const diskP = y?.disk_total ? pctOf(y.disk_used, y.disk_total) : null;
+  const memP = hasUsage(y?.mem_used, y?.mem_total) ? pctOf(y.mem_used, y.mem_total) : null;
+  const diskP = hasUsage(y?.disk_used, y?.disk_total) ? pctOf(y.disk_used, y.disk_total) : null;
   const disks = y?.mounts?.filter(m => !m.remote && m.total).length || 0;
   const status = s.online ? upText(y?.uptime) || "在线" : s.last_seen ? "离线" : "尚未上报";
   const specs = [shortOs(i.os), i.cores ? `${i.cores} 核` : "", !s.online && s.last_seen ? `最后在线 ${fd(s.last_seen,true).slice(5)}` : ""].filter(Boolean);
@@ -1171,11 +1174,19 @@ function ticks(value, half=false) {
     <path d="M50 50V18"/><circle cx="50" cy="50" r="2.6" fill="var(--surface)"/></g>` : ""}</svg>`;
 }
 function renderCluster(sv, on, cpu) {
-  const sys = key => on.reduce((n,s)=>n+(s.sys?.[key] || 0),0);
+  // 仅将同一台服务器的完整样本同时计入分子和分母。
+  const capacity = (label, key) => {
+    let used = 0, total = 0;
+    for (const {sys} of on) {
+      const u = sys?.[key+"_used"], t = sys?.[key+"_total"];
+      if (hasUsage(u,t)) { used += u; total += t; }
+    }
+    return [label,used,total];
+  };
   const limited = sv.filter(s=>s.quota_gb>0);
   const pairs = [
-    ["内存",sys("mem_used"),sys("mem_total")],
-    ["硬盘",sys("disk_used"),sys("disk_total")],
+    capacity("内存","mem"),
+    capacity("硬盘","disk"),
     ["流量",limited.reduce((n,s)=>n+s.cycle.used,0),limited.reduce((n,s)=>n+s.quota_gb*GiB,0)]
   ];
   const rates = pairs.map(([,used,total])=>total ? pctOf(used,total) : null);
@@ -1619,7 +1630,7 @@ function monitorInfo(s) {
   const cell = (k, v) => `<div class="well"><small>${k}</small><div>${v ? esc(v) : "—"}</div></div>`;
   const sysItems = [
     ["系统", i.os], ["内核", i.kernel],
-    ["CPU", i.cpu_model ? `${i.cpu_model}（${i.cores} 核）` : ""],
+    ["CPU", i.cpu_model ? i.cpu_model + (i.cores ? `（${i.cores} 核）` : "") : ""],
     ["架构 / 虚拟化", [i.arch, i.virt && i.virt !== "none" ? i.virt : (i.virt === "none" ? "物理机" : "")].filter(Boolean).join(" / ")],
     ...(s.ip4 || s.ip6 ? [["IPv4", s.ip4], ["IPv6", s.ip6]] : [["IP", s.ip]]),
     ["Agent 版本", s.last_seen ? `${s.agent_ver || "旧版"}${s.agent_outdated ? "（需更新）" : s.agent_ver ? "（最新）" : ""}` : ""], ["运行时间", y ? durText(y.uptime) : ""], ["主机名", s.hostname], ["网卡", s.iface],
@@ -1628,10 +1639,10 @@ function monitorInfo(s) {
   const nowItems = [
     ["CPU", y && y.cpu != null ? `${y.cpu.toFixed(1)}%` : ""],
     ["负载", y ? y.load.map(v => v == null ? "-" : v.toFixed(2)).join(" / ") : ""],
-    ["内存", y ? `${fb(y.mem_used)} / ${fb(y.mem_total)}（${pctOf(y.mem_used, y.mem_total).toFixed(1)}%）` : ""],
-    ["Swap", y ? (y.swap_total ? `${fb(y.swap_used)} / ${fb(y.swap_total)}` : "未启用") : ""],
-    [y?.mounts?.length ? "本地硬盘合计" : "硬盘", y?.disk_total ? `${fb(y.disk_used)} / ${fb(y.disk_total)}（${pctOf(y.disk_used, y.disk_total).toFixed(1)}%）` : ""],
-    ["网络连接", y ? `TCP ${y.tcp}，UDP ${y.udp}` : ""], ["进程", y ? String(y.procs) : ""],
+    ["内存", usageText(y?.mem_used, y?.mem_total, true)],
+    ["Swap", y?.swap_total === 0 ? "未启用" : usageText(y?.swap_used, y?.swap_total)],
+    [y?.mounts?.length ? "本地硬盘合计" : "硬盘", usageText(y?.disk_used, y?.disk_total, true)],
+    ["网络连接", y ? `TCP ${fint(y.tcp)}，UDP ${fint(y.udp)}` : ""], ["进程", fint(y?.procs)],
   ];
   return `
     <div class="card"><h3>系统信息</h3><div class="info num" style="margin-top:10px">${sysItems.map(([k, v]) => cell(k, v)).join("")}</div></div>
@@ -1654,7 +1665,7 @@ async function tabMonitor(s) {
   await loadCharts();
 }
 
-const fint = v => String(Math.round(v));
+const fint = v => Number.isFinite(v) ? String(Math.round(v)) : "—";
 let metricsRequest = 0;
 async function loadCharts() {
   const id = CUR, rng = MRANGE, seq = detailSeq, request = ++metricsRequest;
@@ -1677,14 +1688,14 @@ async function loadCharts() {
   const last = pts[pts.length - 1];
   const charts = [
     ["CPU", last.cpu == null ? "—" : `${last.cpu.toFixed(1)}%`, [["cpu", "CPU", "var(--rx)"]], v => v.toFixed(0) + "%", {max: 100, area: true}],
-    ["负载", (last.load1 ?? 0).toFixed(2), [["load1", "1 分钟负载", "var(--tx)"]], v => v.toFixed(2), {area: true}],
-    ["内存与 Swap", `${fb(last.mem_used)} / ${fb(last.mem_total)}`,
+    ["负载", last.load1 == null ? "—" : last.load1.toFixed(2), [["load1", "1 分钟负载", "var(--tx)"]], v => v.toFixed(2), {area: true}],
+    ["内存与 Swap", usageText(last.mem_used, last.mem_total),
       [["mem_used", "内存", "var(--rx)"], ["mem_total", "内存总量", "var(--muted)", true], ["swap_used", "Swap", "var(--tx)"]], fb, {}],
-    ["硬盘", `${fb(last.disk_used)} / ${fb(last.disk_total)}`,
+    ["硬盘", usageText(last.disk_used, last.disk_total),
       [["disk_used", "已用", "var(--ok)"], ["disk_total", "总量", "var(--muted)", true]], fb, {}],
     ["网络速率", `↓ ${fr(last.rx_rate)}　↑ ${fr(last.tx_rate)}`, [["rx_rate", "下行", "var(--rx)"], ["tx_rate", "上行", "var(--tx)"]], fr, {}],
-    ["网络连接", `TCP ${fint(last.tcp ?? 0)}，UDP ${fint(last.udp ?? 0)}`, [["tcp", "TCP", "var(--rx)"], ["udp", "UDP", "var(--ok)"]], fint, {}],
-    ["进程", fint(last.procs ?? 0), [["procs", "进程数", "var(--tx)"]], fint, {area: true}],
+    ["网络连接", `TCP ${fint(last.tcp)}，UDP ${fint(last.udp)}`, [["tcp", "TCP", "var(--rx)"], ["udp", "UDP", "var(--ok)"]], fint, {}],
+    ["进程", fint(last.procs), [["procs", "进程数", "var(--tx)"]], fint, {area: true}],
   ];
   $("#charts").innerHTML = charts.map(([title, head, series, fmt, opt]) => `
     <div class="card">
@@ -1944,20 +1955,31 @@ function serverForm(s = {}) {
 function bindSaveForm(selector, error, submit) {
   const form = $(selector), seq = detailSeq;
   const current = () => seq === detailSeq && $(selector) === form;
-  const button = form.querySelector('button[type="submit"]');
+  const buttons = [form.querySelector('button[type="submit"]')].filter(Boolean);
   let pending = false;
-  form.onsubmit = async e => {
-    e.preventDefault();
+  const run = async (action, notify) => {
     if (pending || !current()) return;
     pending = true;
-    if (button) button.disabled = true;
+    buttons.forEach(button => button.disabled = true);
     $(error).textContent = "";
-    try { await submit(current); }
-    catch (err) { if (current()) $(error).textContent = err.message; }
+    try { await action(current); }
+    catch (err) {
+      if (current()) {
+        $(error).textContent = err.message;
+        if (notify) toast(err.message);
+      }
+    }
     finally {
       pending = false;
-      if (button) button.disabled = false;
+      buttons.forEach(button => button.disabled = false);
     }
+  };
+  form.onsubmit = e => { e.preventDefault(); return run(submit); };
+  // 同一份数据的删除、重置等操作与表单保存共用一把锁。
+  return (id, action, notify = false) => {
+    const button = $(id);
+    buttons.push(button);
+    button.onclick = () => run(action, notify);
   };
 }
 function bindForm(onSubmit, original = null) {
@@ -1968,7 +1990,7 @@ function bindForm(onSubmit, original = null) {
     el.querySelectorAll("input").forEach(input => input.disabled = hidden);
   });
   f.reset_type.onchange = sync; sync();
-  bindSaveForm("#srvForm", "#formErr", current => {
+  return bindSaveForm("#srvForm", "#formErr", current => {
     const d = Object.fromEntries(new FormData(f));
     for (const key of ["quota_gb", "reset_day", "interval_days"]) if (key in d) d[key] = +d[key];
     d.notify_offline = f.notify_offline.checked;
@@ -2141,29 +2163,29 @@ function tabSettings(s, current) {
         <button class="btn danger" id="delBtn">删除服务器</button>
       </div>
     </div>`;
-  bindForm(async d => {
+  const bindAction = bindForm(async d => {
     if (!current()) return;
     await api(`/api/servers/${s.id}`, {method: "PUT", body: JSON.stringify(d)});
     await loadGroups(); if (current()) { toast("已保存设置"); renderDetail(); }
   }, s);
   fillAltInstall($("#altBox"), s.token);
   $("#copyBtn").onclick = () => copyText($("#cmd").textContent);
-  $("#tokenBtn").onclick = async () => {
+  bindAction("#tokenBtn", async () => {
     if (!current() || !confirm("重新生成后，旧 Token 立即失效，需要在 VPS 上重新运行安装命令。继续？")) return;
     const r = await api(`/api/servers/${s.id}/token`, {method: "POST"});
     if (!current()) return;
     $("#cmd").textContent = installCmd(r.token); fillAltInstall($("#altBox"), r.token); toast("已重新生成 Token");
-  };
-  $("#resetBtn").onclick = async () => {
+  }, true);
+  bindAction("#resetBtn", async () => {
     if (!current() || !confirm(`立即重置“${s.name}”的流量？当前周期会保存到历史。`)) return;
     await api(`/api/servers/${s.id}/reset`, {method: "POST"});
     if (current()) { toast("已重置流量"); DRANGE = null; TAB = "cycles"; renderDetail(); }
-  };
-  $("#delBtn").onclick = async () => {
+  }, true);
+  bindAction("#delBtn", async () => {
     if (!current() || prompt(`输入服务器名称“${s.name}”确认删除`) !== s.name) return;
     await api(`/api/servers/${s.id}`, {method: "DELETE"});
     await loadGroups(); if (current()) { toast("已删除服务器"); closeSheet(); }
-  };
+  }, true);
 }
 
 function openAdd() {
@@ -2405,15 +2427,15 @@ function renderGroupForm(el, g) {
     if (seq === detailSeq && !GEDIT) renderGroupMgr();
     renderList();
   }
-  if (g.id) $("#gDel").onclick = async () => {
-    if (!confirm(`删除分组“${g.name}”？里面的服务器不受影响。`)) return;
-    try { await api(`/api/groups/${g.id}`, {method: "DELETE"}); await saved("已删除分组"); }
-    catch (e) { if (editing()) $("#grpErr").textContent = e.message; }
-  };
-  bindSaveForm("#grpForm", "#grpErr", async () => {
+  const bindAction = bindSaveForm("#grpForm", "#grpErr", async () => {
     const body = {name: f.name.value, servers: [...f.querySelectorAll("#grpSrv input:checked")].map(i => +i.value)};
     await api(g.id ? `/api/groups/${g.id}` : "/api/groups", {method: g.id ? "PUT" : "POST", body: JSON.stringify(body)});
     await saved("已保存分组");
+  });
+  if (g.id) bindAction("#gDel", async () => {
+    if (!confirm(`删除分组“${g.name}”？里面的服务器不受影响。`)) return;
+    await api(`/api/groups/${g.id}`, {method: "DELETE"});
+    await saved("已删除分组");
   });
 }
 
@@ -2594,16 +2616,16 @@ function renderLatForm(el, t) {
     if (editing()) { LATM.editing = null; toast(message); }
     await reloadLatMgr();
   }
-  if (t.id) $("#latDel").onclick = async () => {
-    if (!confirm(`删除“${t.name}”？它的历史延迟数据也会一起删除。`)) return;
-    try { await api(`/api/latency/${t.id}`, {method: "DELETE"}); await saved("已删除"); }
-    catch (e) { if (editing()) $("#latErr").textContent = e.message; }
-  };
-  bindSaveForm("#latForm", "#latErr", async () => {
+  const bindAction = bindSaveForm("#latForm", "#latErr", async () => {
     const body = {name: f.name.value, kind: f.kind.value, host: f.host.value.trim(), port: f.port.disabled ? 0 : +f.port.value,
                   interval: +f.interval.value, servers: [...f.querySelectorAll("#latSrv input:checked")].map(i => +i.value)};
     await api(t.id ? `/api/latency/${t.id}` : "/api/latency", {method: t.id ? "PUT" : "POST", body: JSON.stringify(body)});
     await saved("已保存");
+  });
+  if (t.id) bindAction("#latDel", async () => {
+    if (!confirm(`删除“${t.name}”？它的历史延迟数据也会一起删除。`)) return;
+    await api(`/api/latency/${t.id}`, {method: "DELETE"});
+    await saved("已删除");
   });
 }
 

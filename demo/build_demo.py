@@ -2,7 +2,9 @@
 """从正式版 index.html 生成演示站 demo.html（单文件，无需后端）
 用法：python3 demo/build_demo.py  → 输出 demo/demo.html
 """
+import argparse
 import os
+from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 src = open(os.path.join(HERE, "..", "index.html"), encoding="utf-8").read()
@@ -56,6 +58,12 @@ for line in ('<link rel="icon" href="/favicon.ico" sizes="48x48">\n', '<link rel
 # 注入模拟后端
 rep("<script>\nconst $ =", f"<script>\n{mock}\n</script>\n<script>\nconst $ =")
 
-out = os.path.join(HERE, "demo.html")
-open(out, "w", encoding="utf-8", newline="\n").write(src)
-print(f"已生成 {out}（{len(src.encode()) // 1024} KB）")
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--check", action="store_true", help="只比较演示页，不写文件")
+out = Path(HERE) / "demo.html"
+if parser.parse_args().check:
+    if not out.exists() or out.read_text(encoding="utf-8") != src:
+        raise SystemExit("演示页与源码不一致，请执行 python3 demo/build_demo.py")
+else:
+    out.write_bytes(src.encode())
+    print(f"已生成 {out}（{len(src.encode()) // 1024} KB）")

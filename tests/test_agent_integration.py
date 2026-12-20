@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import random
 import subprocess
 import unittest
 
@@ -66,6 +67,51 @@ exit 1
         summary = self.summary(T + 7201)
         self.assertEqual((summary["cycle"]["rx"], summary["cycle"]["tx"]), (51, up))
         self.assertIsNone(summary["peak_tx"])
+
+    def test_backlog_crossing_midnight_with_replays(self):
+        """Compare compressed batches with the original counters before and after midnight."""
+        seed = int(os.getenv("VT_TEST_SEED", "8548142"))
+        rng = random.Random(seed)
+        self.report(T - 180)
+        rows = [[i, T+i-130, T+i-129, rng.randrange(500), rng.randrange(500)]
+                for i in range(1, 129)]
+        before = tuple(sum(r[k] for r in rows) + first for k, first in [(3, 500), (4, 9)])
+        rows.append([129, T-1, T+1, 1001, 19])
+        for i in range(130, 386):
+            rows.append([i, T+i-129, T+i-128, rng.randrange(100), rng.randrange(100)])
+        total = tuple(sum(r[k] for r in rows) for k in (3, 4))
+        state = Path(vt.DB_PATH).with_name("backlog")
+        stream = "b" * 32
+        header = f"eth0 0 0 0 0 {stream} {len(rows)} {rows[-1][2]}\n"
+        state.write_bytes((header + "".join(" ".join(map(str, r)) + "\n" for r in rows)).encode())
+        script = Path("agent.sh").read_text(encoding="utf8")
+        queue = script[script.index("state_header() {"):script.index("\nHOST=")]
+        commands = "set -e\n" + queue + """
+ifc=eth0 sample_start=$sample_at sample_at=$((sample_at+1)) d_rx=0 d_tx=0
+queue_sample
+while [ "$have_queue" = 1 ]; do
+  prepare_batch
+  echo "$batch"
+  set -- $batch
+  sent_count=$1 sent_last=$4
+  ack_samples
+done
+"""
+        shell = [os.environ["BUSYBOX"], "sh"] if os.getenv("BUSYBOX") else ["sh"]
+        frames = subprocess.check_output(shell, input=commands.encode(), timeout=10,
+                                         env=dict(os.environ, STATE=state.as_posix())).splitlines()
+        self.assertGreaterEqual(len(frames), 2)
+        for i, frame in enumerate(frames):
+            count, rx, tx, last, samples = frame.split()
+            if i == 0:
+                self.assertEqual((int(count), int(last)), (128, 128))
+            for _ in range(2):
+                self.report(T+300+i, int(rx), tx=int(tx), stream=stream, samples=json.loads(samples))
+        with vt.txn() as db:
+            for query in ("SELECT rx,tx FROM cycles ORDER BY start_ts",
+                          "SELECT rx,tx FROM traffic_hourly ORDER BY ts"):
+                amounts = [tuple(r) for r in db.execute(query)]
+                self.assertEqual(amounts, [before, tuple(a-b for a,b in zip(total,before))], seed)
 
 
 if __name__ == "__main__":

@@ -1,8 +1,7 @@
 #!/bin/sh
 # 升级本机的 VPS 流量 Agent：沿用原来的面板地址、Token、网卡和上报间隔，流量数据不受影响
 #
-#   wget -qO- https://raw.githubusercontent.com/Ronin52658/vps-traffic/main/update.sh | sh
-#   或：wget -q https://raw.githubusercontent.com/Ronin52658/vps-traffic/main/update.sh && bash update.sh
+#   ( f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -T 20 -t 1 -O "$f" https://raw.githubusercontent.com/Ronin52658/vps-traffic/main/update.sh && [ -s "$f" ] && sh "$f" )
 #
 # GitHub 不可达时可复制面板“方法二”的批量升级命令，直接使用面板固定的版本。
 # MIRROR 可指定自选的 HTTPS 镜像前缀。仅显式指定的镜像可提供版本清单。

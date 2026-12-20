@@ -85,6 +85,42 @@ class InstallerTests(unittest.TestCase):
             status, log = run_shell("set -e\n"+block, INTERVAL=val)
             self.assertEqual(status == 0, 1 <= int(val) <= 300, (val,log))
 
+    def test_old_panel_migration_stops_before_moving_live_database(self):
+        base = Path(tempfile.gettempdir()) / ("vt-panel-move-" + secrets.token_hex(8))
+        base.mkdir(mode=0o755 if os.name == "nt" else 0o700)
+        self.addCleanup(base.rmdir)
+        for folder in (base / "old", base / "data"):
+            folder.mkdir(mode=0o755)
+            self.addCleanup(folder.rmdir)
+        old, data = base / "old", base / "data"
+        for name in ("traffic.db", "traffic.db-wal"):
+            (old / name).write_bytes(b"fixture")
+            self.addCleanup((old / name).unlink, missing_ok=True)
+            self.addCleanup((data / name).unlink, missing_ok=True)
+        block = PANEL[PANEL.index("# 旧版数据库在"):PANEL.index('chown -R "$USR:$USR"')]
+        script = 'set -e\nsystemctl() { echo "CALL $*"; return "$STOP_RC"; }\n' + block
+        env = dict(DIR=old.as_posix(), DATA=data.as_posix(), SVC=(old / "traffic.db").as_posix())
+        status, log = run_shell(script, STOP_RC="1", **env)
+        self.assertNotEqual(status, 0, log)
+        self.assertIn("CALL stop vps-traffic-panel", log)
+        self.assertEqual(list(data.iterdir()), [])
+        self.assertEqual((old / "traffic.db").read_bytes(), b"fixture")
+        status, log = run_shell(script, STOP_RC="0", **env)
+        self.assertEqual(status, 0, log)
+        self.assertEqual((data / "traffic.db-wal").read_bytes(), b"fixture")
+        self.assertEqual((data / "traffic.db").read_bytes(), b"fixture")
+        # 如果再次出现同名旧库，不覆盖现有库或上次的归档。
+        for contents in (b"legacy1", b"legacy2"):
+            (old / "traffic.db").write_bytes(contents)
+            previous = set(data.glob("legacy-*"))
+            status, log = run_shell(script, STOP_RC="0", **env)
+            self.assertEqual(status, 0, log)
+            archive, = set(data.glob("legacy-*")) - previous
+            self.addCleanup(archive.rmdir)
+            self.addCleanup((archive / "traffic.db").unlink)
+            self.assertEqual((archive / "traffic.db").read_bytes(), contents)
+            self.assertEqual((data / "traffic.db").read_bytes(), b"fixture")
+
     def test_upgrade_preserves_legacy_queue(self):
         # 只运行升级前检查，所有目录都在临时夹具内，拦截删除和服务操作。
         base = Path(tempfile.gettempdir()) / ("vt-legacy-" + secrets.token_hex(8))

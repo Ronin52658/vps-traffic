@@ -10,6 +10,7 @@ import unittest
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 sys.dont_write_bytecode = True
 root = Path.cwd()
@@ -188,6 +189,27 @@ class PanelTests(unittest.TestCase):
         self.assertEqual(self.summary(t)["cycle"]["rx"], 100)
         self.assertEqual(self.summary(t)["today"]["rx"], 100)
 
+    def test_non_hour_dst_transitions(self):
+        """跨非整点的夏令时跳转，按实际秒数切分并合并重复的本地小时。"""
+        cases = [
+            ("Australia/Lord_Howe", "2026-10-04T01:55", {1:300, 2:1800, 3:1500}),
+            ("Pacific/Chatham", "2026-09-27T02:40", {2:300, 3:900, 4:2400}),
+            ("Pacific/Chatham", "2026-04-05T03:40", {2:900, 3:2700}),
+            ("America/New_York", "2026-11-01T01:40", {1:3600}),
+        ]
+        for seq, (zone, local, expected) in enumerate(cases, 1):
+            with self.subTest(zone=zone, local=local):
+                try:
+                    vt.TZ = ZoneInfo(zone)
+                except ZoneInfoNotFoundError:
+                    self.skipTest("缺少系统时区数据")
+                start = int(datetime.fromisoformat(local).replace(tzinfo=vt.TZ).timestamp())
+                self.batch(start+3600, (seq,start,start+3600,3600,7200))
+                with vt.txn() as db:
+                    rows = vt.hourly_stats(db, 1, local[:10])
+                self.assertEqual({r["hour"]: r["rx"] for r in rows if r["rx"]}, expected)
+                self.assertEqual(sum(r["tx"] for r in rows), 7200)
+
     def test_09_latency(self):
         """修改目标后，旧目标的在途样本不应归到新目标。仅使用模拟数据"""
         class Local:
@@ -264,6 +286,22 @@ class PanelTests(unittest.TestCase):
             code, result = vt.Handler.api(Local(), method, "/api/servers/1"+suffix, {})
         self.assertEqual(code, 200)
         return result
+
+    def test_reset_exactly_at_boundary(self):
+        """刚自动换期或同秒重试，不能再产生一个零秒的空账单。"""
+        self.report(T-2, 5)
+        self.server_api(T, "POST", "/reset")
+        self.server_api(T, "POST", "/reset")
+        rows = self.server_api(T, "GET", "/cycles")
+        self.assertEqual([(c["closed"],c["rx"]) for c in rows], [(False,0),(True,5)])
+        # 同秒已有新流量时，手动重置仍须按用户要求结算。
+        self.report(T, 7)
+        self.server_api(T, "POST", "/reset")
+        rows = self.server_api(T, "GET", "/cycles")
+        self.assertEqual([(c["closed"],c["rx"]) for c in rows], [(False,0),(True,7),(True,5)])
+        with self.assertRaisesRegex(ValueError, "时间"):
+            self.server_api(T-1, "POST", "/reset")
+        self.assertEqual(self.server_api(T, "GET", "/cycles"), rows)
 
     def test_cycle_rule_change_settles_elapsed_days_first(self):
         """停机两天后先改计费规则再补报，历史按旧规则，当前周期按新规则。"""
@@ -693,6 +731,38 @@ class PanelTests(unittest.TestCase):
                 self.assertIn(f"（{i}/{len(messages)}）",text)
             actual = [line.split("（",1)[0][2:] for msg in messages for line in msg.splitlines()[1:]]
             self.assertCountEqual(actual,names)
+
+    def test_recovery_delayed_past_offline_threshold(self):
+        """合并通知前检查线程休眠过久，不能同时通知恢复和离线。"""
+        self.recover_node()
+        with patch.object(vt, "tg_send") as send:
+            vt.check_alive(T+402)
+            self.assertEqual(send.call_count,1)
+            self.assertIn("离线", send.call_args.args[0])
+            vt.flush_recovered()
+            self.assertEqual(send.call_count,1)
+
+    def test_retry_refreshes_acknowledged_metadata(self):
+        """流量满批丢确认后，Agent 会携带本次的静态信息和挂载表重试。"""
+        rows = [[i,T+i-1,T+i,1,0] for i in range(1,129)]
+        report = dict(stream="c"*32, samples=rows)
+        self.report(T+128,128,**report,sys={"cpu":11,"disk":[100,50]})
+        mounts = [["8:2","xfs","/dev/vdb","2f64617461",0,1000,300,670]]
+        self.report(T+131,128,**report,sys={"cpu":33,"disk":[100,50],"mounts":mounts},
+                    info={"os":"Debian"})
+        view = self.summary(T+131)
+        self.assertEqual(view["cycle"]["rx"],128)
+        self.assertEqual(view["sys"]["disk_total"],1100)
+        self.assertEqual(view["info"]["os"],"Debian")
+        self.assertEqual(len(vt.RECENT[1]),1)
+        with vt.txn() as db:
+            self.assertEqual(tuple(db.execute("SELECT SUM(n), SUM(cpu_sum) FROM metrics_minute").fetchone()),(1,11))
+        self.report(T+134,3,stream=report["stream"], samples=[[129,T+128,T+134,3,0]],
+                    sys={"disk":[100,50],"mounts":"cached"})
+        self.report(T+137,128,**report,sys={"mounts":[]},info={"os":"stale"})
+        view = self.summary(T+137)
+        self.assertEqual(view["sys"]["disk_total"],1100)
+        self.assertEqual(view["info"]["os"],"Debian")
 
     def test_retry_interval(self):
         a = [1,T,T+3,12,0]
