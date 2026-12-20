@@ -187,12 +187,13 @@
       month.rx += v[0]; month.tx += v[1];
       if (ts >= t0) { rx += v[0]; tx += v[1]; }
     }
-    const online = s.last_seen > 0 && now - s.last_seen <= 180;
+    const online = s.last_seen > 0 && now - s.last_seen <= offlineAfter();
     return {
       id: s.id, name: s.name, note: s.note, quota_gb: s.quota_gb, billing: s.billing, reset_type: s.reset_type,
       reset_day: s.reset_day, interval_days: s.interval_days, anchor: s.anchor, online, last_seen: s.last_seen,
       peak_rx: s.peak_rx ?? null, peak_tx: s.peak_tx ?? null,
-      rate_rx: online ? s.rate_rx : 0, rate_tx: online ? s.rate_tx : 0, iface: s.iface || "", hostname: s.hostname || "",
+      notify_offline: s.notify_offline !== false,
+      rate_rx: online ? s.rate_rx : null, rate_tx: online ? s.rate_tx : null, iface: s.iface || "", hostname: s.hostname || "",
       ip: s.ip || "", country: s.countryManual || s.country || "", country_manual: s.countryManual || "", country_auto: s.country || "", sys: sysOf(s, online ? now : s.last_seen),
       info: s.sysSpec ? {os: s.sysSpec.os, kernel: s.sysSpec.kernel, arch: s.sysSpec.arch, cpu_model: s.sysSpec.cpu_model, cores: s.sysSpec.cores, virt: s.sysSpec.virt} : null,
       today: {rx, tx}, month, cycle: {id: c.id, start: c.start, end: c.end, rx: c.rx, tx: c.tx, used: billed(c.rx, c.tx, s.billing)},
@@ -201,6 +202,7 @@
 
   function clean(b, partial) {
     const o = {};
+    if ("notify_offline" in b) o.notify_offline = !!b.notify_offline;
     if ("name" in b || !partial) { const n = String(b.name || "").trim().slice(0, 64); if (!n) throw new Error("名称不能为空"); o.name = n; }
     if ("quota_gb" in b || !partial) o.quota_gb = Math.max(0, +b.quota_gb || 0);
     if ("billing" in b || !partial) { if (!["sum", "out", "in", "max"].includes(b.billing || "sum")) throw new Error("计费方式无效"); o.billing = b.billing || "sum"; }
@@ -218,6 +220,7 @@ let loggedIn = false;
   // 演示站记住上一次的主题选择
   let theme0 = "dark"; try { theme0 = localStorage.getItem("vt-theme") || "dark"; } catch (e) {}
   const IV = {interval: 3, idle_interval: 60, site_name: "VPS 流量", theme: theme0, offline_notify: true, offline_after: 180};
+  const offlineAfter = () => Math.max(IV.offline_after, Math.max(IV.interval, IV.idle_interval) * 2 + 30);
 try { loggedIn = Number(localStorage.getItem(LS_KEY) || 0) > Date.now(); } catch (e) {}
 const keepLogin = on => { try { on ? localStorage.setItem(LS_KEY, String(Date.now() + 30 * 86400000)) : localStorage.removeItem(LS_KEY); } catch (e) {} };
   const GR = [
@@ -259,7 +262,7 @@ const keepLogin = on => { try { on ? localStorage.setItem(LS_KEY, String(Date.no
       return R(200, {start: iso(start), end: iso(end - D), servers, rx: servers.reduce((a, x) => a + x.rx, 0), tx: servers.reduce((a, x) => a + x.tx, 0)});
     }
     if (path === "/api/password") return R(400, {error: "演示站不能修改密码"});
-    if (path === "/api/meta") return R(200, {tz: "Asia/Shanghai", now, base_url: "https://traffic.example.com", telegram: true, session_days: 30, interval: IV.interval, idle_interval: IV.idle_interval, site_name: IV.site_name, agent: {repo: "Ronin52658/vps-traffic", commit: "0123456789abcdef0123456789abcdef01234567", install_sha256: "0".repeat(64)}, offline_notify: IV.offline_notify, offline_after: IV.offline_after, offline_effective: Math.max(IV.offline_after, Math.max(IV.interval, IV.idle_interval) * 2 + 30)});
+    if (path === "/api/meta") return R(200, {tz: "Asia/Shanghai", now, base_url: "https://traffic.example.com", telegram: true, session_days: 30, ...IV, agent: {repo: "Ronin52658/vps-traffic", commit: "0123456789abcdef0123456789abcdef01234567", install_sha256: "0".repeat(64)}, offline_effective: offlineAfter()});
     if (path === "/api/notify/test") return R(400, {error: "演示站不会真的发送 Telegram 消息"});
     if (path === "/api/order" && method === "POST") {
       const ids = body.ids || [];
@@ -267,21 +270,26 @@ const keepLogin = on => { try { on ? localStorage.setItem(LS_KEY, String(Date.no
       return R(200, {ok: true});
     }
     if (path === "/api/settings" && method === "POST") {
+      const next = {};
       if ("theme" in body) {
         if (!["system", "light", "dark"].includes(body.theme)) throw new Error("主题无效");
-        IV.theme = body.theme;
+        next.theme = body.theme;
       }
       if ("site_name" in body) {
         const n = String(body.site_name).replace(/[<>]/g, "").trim();
         if (n.length < 1 || n.length > 40) throw new Error("面板名称须为 1–40 个字符");
-        IV.site_name = n;
+        next.site_name = n;
       }
       for (const k of ["interval", "idle_interval"]) if (k in body) {
-        const n = +body[k]; if (!Number.isInteger(n) || n < 1 || n > 300) throw new Error("间隔须在 1–300 秒"); IV[k] = n;
+        const n = +body[k]; if (typeof body[k] === "boolean" || !Number.isInteger(n) || n < 1 || n > 300) throw new Error("间隔须在 1–300 秒"); next[k] = n;
       }
-      if ("offline_notify" in body) IV.offline_notify = !!body.offline_notify;
-      if ("offline_after" in body) { const n = +body.offline_after; if (!(n >= 60 && n <= 3600)) throw new Error("离线判定时间须在 1–60 分钟"); IV.offline_after = n; }
-      return R(200, {ok: true, ...IV, offline_effective: Math.max(IV.offline_after, Math.max(IV.interval, IV.idle_interval) * 2 + 30)});
+      if ("offline_notify" in body) {
+        if (![true,false,1,0,"1","0"].includes(body.offline_notify)) throw new Error("通知开关无效");
+        next.offline_notify = !!+body.offline_notify;
+      }
+      if ("offline_after" in body) { const n = +body.offline_after; if (!Number.isInteger(n) || n < 60 || n > 3600) throw new Error("离线判定时间须在 1–60 分钟"); next.offline_after = n; }
+      Object.assign(IV, next);
+      return R(200, {ok: true, ...IV, offline_effective: offlineAfter()});
     }
     if (path === "/api/restore" && method === "POST") {
       const head = new Uint8Array(await body.slice(0, 16).arrayBuffer());
@@ -386,17 +394,18 @@ const keepLogin = on => { try { on ? localStorage.setItem(LS_KEY, String(Date.no
       const bucket = Math.max(60, Math.ceil((end - start) / 300 / 60) * 60);
       const rnd = n => { const x = Math.sin(n * 12.9898) * 43758.5453; return x - Math.floor(x); };
       const tasks = LT.filter(t => t.servers.includes(s.id)).map(t => {
-        const base = t.base + s.id * 3, pts = [];
+        const base = (t.base ?? 5) + s.id * 3, pts = [];
         const sample = b => {
           const k = rnd(b / 60 + t.id * 7 + s.id), spike = k > 0.93 ? base * (1 + k * 2) : 0;
           const loss = k < 0.03 ? 20 : 0;
           return [b, base + rnd(b + t.id) * base * 0.15 + spike, loss, base * 0.05 + rnd(b * 3) * 2, base * 1.2 + spike, 0];
         };
-        for (let b = Math.ceil(start / bucket) * bucket; b <= end; b += bucket) pts.push(sample(b));
-        const latest = sample(Math.floor(end / 60) * 60);
+        const stop = Math.min(end, s.last_seen);
+        for (let b = Math.ceil(start / bucket) * bucket; b <= stop; b += bucket) pts.push(sample(b));
+        const latest = pts.length ? sample(Math.floor(stop / 60) * 60) : [null,null,null];
+        const mean = i => pts.length ? pts.reduce((a, p) => a + p[i], 0) / pts.length : null;
         return {id: t.id, name: t.name, kind: t.kind, host: t.host, port: t.port, interval: t.interval, points: pts,
-                stats: {last: latest[1], last_loss: latest[2], avg: null, loss: pts.reduce((a, p) => a + p[2], 0) / Math.max(1, pts.length),
-                        jitter: pts.reduce((a, p) => a + p[3], 0) / Math.max(1, pts.length), error: false}};
+                stats: {last: latest[1], last_loss: latest[2], avg: mean(1), loss: mean(2), jitter: mean(3), error: false}};
       });
       return R(200, {start, end, bucket, tasks});
     }

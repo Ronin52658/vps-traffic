@@ -306,6 +306,83 @@ class PanelTests(unittest.TestCase):
             vt.restore_backup(path)
         self.assertEqual(self.summary(T+2)["cycle"]["rx"],130)
 
+    def test_inconsistent_open_cycle_backup(self):
+        """自动周期无结束时间、手动周期有结束时间、同一台多个当前周期，都不能覆盖现库。"""
+        self.report(T, 100)
+        for sql in ("UPDATE cycles SET end_ts=NULL",
+                    "UPDATE servers SET reset_type='manual'",
+                    "INSERT INTO cycles(server_id,start_ts,end_ts) SELECT server_id,start_ts,end_ts FROM cycles"):
+            with self.subTest(sql=sql):
+                path = vt.export_backup()
+                backup = sqlite3.connect(path)
+                try:
+                    with backup:
+                        backup.execute(sql)
+                finally:
+                    backup.close()
+                with self.assertRaisesRegex(ValueError, "周期"):
+                    vt.restore_backup(path)
+        self.server_api(T+1,"PUT","",{"reset_type":"manual"})
+        vt.restore_backup(vt.export_backup())
+        self.assertIsNone(self.summary(T+2)["cycle"]["end"])
+        self.assertEqual(self.summary(T+2)["cycle"]["rx"],100)
+
+    def test_settings_batch_all_or_nothing(self):
+        class Local:
+            notify_meta = vt.Handler.notify_meta
+
+            def read_json(self):
+                return changes
+
+            def send_json(self, code, payload):
+                return code, payload
+
+        changes = dict(interval=5, idle_interval=150, site_name="updated", theme="light",
+                       offline_notify=False, offline_after=3601)
+        with self.assertRaisesRegex(ValueError, "离线"):
+            vt.Handler.api(Local(),"POST","/api/settings",{})
+        self.assertEqual((vt.REPORT_INTERVAL, vt.IDLE_INTERVAL, vt.OFFLINE_NOTIFY), (3,60,True))
+        with vt.txn() as db:
+            self.assertTrue(all(vt.get_setting(db,key) is None for key in changes))
+        changes["offline_after"] = 240
+        code, result = vt.Handler.api(Local(),"POST","/api/settings",{})
+        self.assertEqual(code,200)
+        self.assertEqual([result[k] for k in changes if k != "theme"], [5,150,"updated",False,240])
+        self.assertEqual(vt.get_theme(),"light")
+
+    def test_settings_late_write_failure(self):
+        """模拟第二个字段落库失败，已写字段和内存间隔应一起保持原值。"""
+        vt.set_intervals(4, 90)
+        original = vt.set_setting
+
+        def write(conn, key, value):
+            if key == "site_name":
+                raise sqlite3.OperationalError("write failed")
+            original(conn, key, value)
+
+        with patch.object(vt, "set_setting", side_effect=write):
+            with self.assertRaises(sqlite3.OperationalError):
+                vt.save_settings({"interval": 7, "site_name": "new"})
+        self.assertEqual(vt.REPORT_INTERVAL, 4)
+        with vt.txn() as db:
+            self.assertEqual(vt.get_setting(db, "interval"), "4")
+            self.assertIsNone(vt.get_setting(db, "site_name"))
+        for key, bad in (("interval", 1.8), ("idle_interval", True), ("offline_after", 120.4)):
+            with self.subTest(field=key), self.assertRaises(ValueError):
+                vt.save_settings({key: bad})
+
+    def test_latency_default_name_backup(self):
+        """未填别名时显示完整域名，导出再导入也要保留。"""
+        host = "asia-" + "x"*38 + ".example.net"
+        f, _ = vt.clean_latency_input({"host":host})
+        self.assertEqual(vt.clean_latency_input(f)[0]["name"], host)
+        self.assertEqual(vt.clean_latency_input(dict(f, name="x"*45))[0]["name"], "x"*40)
+        with vt.txn() as db:
+            db.execute("INSERT INTO latency_tasks(name,host) VALUES(?,?)",(f["name"],host))
+        vt.restore_backup(vt.export_backup())
+        with vt.txn() as db:
+            self.assertEqual(vt.latency_tasks(db)[0]["name"],host)
+
     def test_minute_series_bounds_and_stable_grid(self):
         """分桶不能泄漏未来数据，首个桶不越过所选起点，刷新时保留中间桶。"""
         self.add_targets()

@@ -60,10 +60,12 @@ elif ! read_pin "$RAW/main/agent_pin.json"; then
 fi
 SHORT=$(printf '%s' "$C" | cut -c1-7)
 
-# 2. 已经是最新就不动
+# 2. 版本相同时不改动服务，但要让批量更新能发现上次安装后启动失败的机器。
 if [ -f "$AGENT" ] && [ -n "$A" ] && [ "${FORCE:-0}" != 1 ]; then
   CUR=$(sha256sum "$AGENT" | awk '{print $1}')
   if [ "$CUR" = "$A" ]; then
+    systemctl is-active --quiet vps-traffic-agent ||
+      die "Agent 版本匹配，但服务未运行或状态查询失败，请检查 systemctl status vps-traffic-agent"
     say "已经是最新版本（$SHORT），无需升级"
     exit 0
   fi

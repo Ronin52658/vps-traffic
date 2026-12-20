@@ -326,6 +326,160 @@ test("重新打开延迟管理不恢复旧编辑目标，乱序请求只采用�
   assert.equal(run("LATM.data.status"),"new");
 });
 
+function settingsPage() {
+  const page=setup(), {ctx,get,run}=page;
+  ctx.window={__theme:{get:()=>"dark"}};
+  ctx.fetch=ctx.fakeApi;
+  ctx.confirm=()=>true;
+  const iv=get("#ivForm");
+  iv.interval={value:"3"}; iv.idle_interval={value:"60"};
+  get("#nameForm").site_name={value:"one"};
+  get("#restoreFile").files=[];
+  run('startLive=()=>{};openSettings()');
+  return page;
+}
+
+test("还原进行中重新选择文件或重开设置不能并发还原，失败后解除限制",async()=>{
+  const {get,queue,run}=settingsPage();
+  const file=get("#restoreFile"), btn=get("#restoreBtn");
+  file.files=[{name:"first.db"}]; file.onchange();
+  const first=btn.onclick();
+  assert.equal(file.disabled,true);
+  file.files=[{name:"second.db"}]; file.onchange();
+  assert.equal(btn.disabled,true);
+  run("openSettings()");
+  assert.equal(file.disabled,true);
+  btn.onclick();
+  assert.equal(queue.length,1);
+  queue[0].reject(new Error("offline")); await first;
+  assert.equal(file.disabled,false);
+  assert.equal(btn.disabled,false);
+  assert.equal(get("#restoreErr").textContent,"");
+  const retry=btn.onclick();
+  queue[1].reject(new Error("try again")); await retry;
+  assert.equal(get("#restoreErr").textContent,"try again");
+});
+
+test("设置重复提交只写一次，重开后迟到的失败不写到新表单",async()=>{
+  const {get,queue,run}=settingsPage();
+  const form=get("#ivForm"), event={...submitEvent,target:form};
+  const first=form.onsubmit(event); form.onsubmit(event);
+  get("#restoreFile").files=[{name:"backup.db"}];
+  await get("#restoreBtn").onclick();
+  assert.match(get("#restoreErr").textContent,/正在保存设置/);
+  assert.equal(queue.length,1);
+  run("openSettings()");
+  get("#ivErr").textContent="new";
+  queue[0].reject(new Error("late")); await first;
+  assert.equal(get("#ivErr").textContent,"new");
+});
+
+test("重开设置后按提交顺序写入名称，保留后一次的值",async()=>{
+  const {get,queue,run,ctx}=settingsPage();
+  const form=get("#nameForm"), event={...submitEvent,target:form};
+  const first=form.onsubmit(event);
+  run("openSettings()");
+  form.site_name.value="two";
+  const second=form.onsubmit(event);
+  assert.equal(queue.length,1);
+  queue[0].resolve({site_name:"one"}); await first;
+  assert.deepEqual(queue.map(q=>JSON.parse(q.options.body).site_name),["one","two"]);
+  queue[1].resolve({site_name:"two"}); await second;
+  assert.equal(ctx.document.title,"two");
+  assert.equal(run("META.site_name"),"two");
+});
+
+test("上一次设置失败不会阻塞重开的表单，已还原的数据不受旧请求影响",async()=>{
+  const {get,queue,run}=settingsPage();
+  const form=get("#nameForm");
+  const first=form.onsubmit(submitEvent);
+  run("openSettings()");
+  form.site_name.value="two";
+  const second=form.onsubmit(submitEvent);
+  assert.equal(queue.length,1);
+  queue[0].reject(new Error("first failed")); await first;
+  assert.equal(queue.length,2);
+  run("openSettings()");
+  const third=form.onsubmit(submitEvent);
+  run('META={site_name:"restored"}');
+  queue[1].resolve({site_name:"two"}); await second; await third;
+  assert.equal(queue.length,2);
+  assert.equal(run("META.site_name"),"restored");
+});
+
+test("主题连续切换依次保存，最后一次失败回到成功的选择",async()=>{
+  const {get,queue,run,ctx}=settingsPage();
+  const buttons=["light","system"].map(themeOpt=>({dataset:{themeOpt},classList:{toggle(){}}}));
+  get("#themeSeg").querySelectorAll=()=>buttons;
+  let active="dark";
+  ctx.window.__theme={get:()=>active,set:v=>{active=v;}};
+  run('META.theme="dark";openSettings()');
+  const a=buttons[0].onclick(), b=buttons[1].onclick();
+  assert.equal(queue.length,1);
+  queue[0].resolve({ok:true}); await a;
+  assert.equal(active,"system");
+  queue[1].reject(new Error("second failed")); await b;
+  assert.equal(active,"light");
+  assert.equal(run("META.theme"),"light");
+});
+
+test("测试通知等待期间只发一次，失败后允许重试",async()=>{
+  const {get,queue}=settingsPage();
+  const button=get("#ntTest");
+  const first=button.onclick(); button.onclick();
+  assert.equal(queue.length,1);
+  queue[0].reject(new Error("unavailable")); await first;
+  assert.equal(get("#ntErr").textContent,"unavailable");
+  assert.equal(button.disabled,false);
+  const retry=button.onclick();
+  queue[1].resolve({}); await retry;
+  assert.equal(get("#ntErr").textContent,"");
+  assert.match(get("#toast").textContent,/已发送/);
+});
+
+test("隐藏的重置参数不参与验证或写入，切换回去恢复编辑",async()=>{
+  const {run,form,queue,ctx}=serverEditor();
+  const day={value:"32"}, interval={value:"30"};
+  const sections=["monthly","interval"].map((key,i)=>({style:{},dataset:{for:key},querySelectorAll:()=>[i?interval:day]}));
+  form.querySelectorAll=sel=>sel==="[data-for]"?sections:[];
+  ctx.FormData=class extends Map { constructor() { super([["name","node"],["reset_type","interval"],["interval_days","30"]]); } };
+  run("openAdd()");
+  assert.equal(interval.disabled,true);
+  form.reset_type.value="interval";form.reset_type.onchange();
+  assert.equal(day.disabled,true);
+  assert.equal(interval.disabled,false);
+  const pending=form.onsubmit(submitEvent);
+  const body=JSON.parse(queue[0].options.body);
+  assert.equal("reset_day" in body,false);
+  assert.equal(body.interval_days,30);
+  queue[0].resolve({token:"test"}); await pending;
+});
+
+test("切换到 ICMP 后无效的 TCP 端口不阻塞表单",()=>{
+  const {get,run}=setup(), form=get("#latForm");
+  form.kind={value:"tcp"}; form.port={value:"65536"};
+  run('LATM.data={intervals:[60]};renderLatForm(document.querySelector("#latMgr"),{})');
+  form.kind.value="icmp"; form.kind.onchange();
+  assert.equal(form.port.disabled,true);
+  form.kind.value="tcp"; form.kind.onchange();
+  assert.equal(form.port.disabled,false);
+});
+
+for (const page of ["tabCycles()", "tabRange({})"]) {
+  test(page+" 遇到网络错误可重试，过期请求不显示错误",async()=>{
+    const {run,get,queue}=setup();
+    run("CUR=1");
+    const pending=run(page);
+    queue[0].reject(new Error("offline")); await pending;
+    assert.match(get("#tabBody").innerHTML,/offline/);
+    const next=run(page);
+    run("openSheet('other')");
+    get("#tabBody").innerHTML="other";
+    queue[1].reject(new Error("late")); await next;
+    assert.equal(get("#tabBody").innerHTML,"other");
+  });
+}
+
 function latencyManager(view) {
   const page=setup(), {run,get}=page;
   const boxes=[1,2].map(sid=>{

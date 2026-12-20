@@ -26,6 +26,10 @@ def command(token="", method="mirror"):
 
 MOCK = r'''
 id() { echo 0; }
+systemctl() {
+  [ "$*" = "is-active --quiet vps-traffic-agent" ] || exit 78
+  [ "$MODE" != stopped ]
+}
 sh() {
   cmp "$1" install.sh || exit 77
   case "$2" in
@@ -127,6 +131,13 @@ class MirrorTests(unittest.TestCase):
                 with self.subTest(mode=mode, script=script[:20]):
                     self.assertNotIn("EXEC ", self.simulate(script, mode=mode, status=1))
             self.assertEqual(self.simulate(script, rc=42, status=42).count("EXEC "), 1)
+
+    def test_current_but_stopped(self):
+        for script in (self.update, self.upgrade):
+            with self.subTest(script=script[:20]):
+                log = self.simulate(script, current=True, mode="stopped", status=1)
+                self.assertIn("systemctl status vps-traffic-agent", log)
+                self.assertNotIn("EXEC ", log)
 
     def test_update(self):
         text = self.simulate(self.update, pin="api", mode="update")

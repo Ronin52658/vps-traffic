@@ -1843,15 +1843,25 @@ function bindRangePicker(presets, initial, result, path, render) {
   onQuery(initial);
 }
 
+async function loadCycles() {
+  const seq = detailSeq;
+  try { return await api(`/api/servers/${CUR}/cycles`); }
+  catch (e) {
+    if (seq !== detailSeq) return;
+    $("#tabBody").innerHTML = `<div class="card empty">${esc(e.message)} <button class="btn" id="retryCycles">重试</button></div>`;
+    $("#retryCycles").onclick = () => { if (seq === detailSeq) renderDetail(); };
+  }
+}
+
 async function tabRange(s) {
   const seq = detailSeq;
-  const cycles = await api(`/api/servers/${CUR}/cycles`);
-  if (seq !== detailSeq) return;
+  const cycles = await loadCycles();
+  if (seq !== detailSeq || !cycles) return;
   const cur = cycles.find(c => !c.closed), prev = cycles.find(c => c.closed);
-  const presets = [["本周期", () => cycleRange(cur)]];
+  const presets = cur ? [["本周期", () => cycleRange(cur)]] : [];
   if (prev && cycleRange(prev)) presets.push(["上个周期", () => cycleRange(prev)]);
   presets.push(["近 7 天", () => lastDays(7)], ["近 30 天", () => lastDays(30)], ["本月", () => monthRange(0)], ["上月", () => monthRange(-1)]);
-  DRANGE = DRANGE || cycleRange(cur);
+  DRANGE = DRANGE || (cur && cycleRange(cur)) || lastDays(7);
   $("#tabBody").innerHTML = `
     <div class="card">${rangePicker(DRANGE, presets)}
       <p class="hint">按整天统计，含开始和结束两天。小时明细保留 400 天。</p></div>
@@ -1877,8 +1887,8 @@ async function tabRange(s) {
 
 async function tabCycles() {
   const seq = detailSeq;
-  const rows = await api(`/api/servers/${CUR}/cycles`);
-  if (seq !== detailSeq) return;
+  const rows = await loadCycles();
+  if (seq !== detailSeq || !rows) return;
   const reason = {auto: "自动", manual: "手动"};
   $("#tabBody").innerHTML = `
     <div class="card table-wrap">
@@ -1952,11 +1962,15 @@ function bindSaveForm(selector, error, submit) {
 }
 function bindForm(onSubmit, original = null) {
   const f = $("#srvForm");
-  const sync = () => f.querySelectorAll("[data-for]").forEach(el => el.style.display = el.dataset.for === f.reset_type.value ? "" : "none");
+  const sync = () => f.querySelectorAll("[data-for]").forEach(el => {
+    const hidden = el.dataset.for !== f.reset_type.value;
+    el.style.display = hidden ? "none" : "";
+    el.querySelectorAll("input").forEach(input => input.disabled = hidden);
+  });
   f.reset_type.onchange = sync; sync();
   bindSaveForm("#srvForm", "#formErr", current => {
     const d = Object.fromEntries(new FormData(f));
-    d.quota_gb = +d.quota_gb; d.reset_day = +d.reset_day; d.interval_days = +d.interval_days;
+    for (const key of ["quota_gb", "reset_day", "interval_days"]) if (key in d) d[key] = +d[key];
     d.notify_offline = f.notify_offline.checked;
     if (!d.anchor) delete d.anchor;
     if (original) {
@@ -1999,6 +2013,10 @@ function mirrorCmd(token) {
   const skipCurrent = token == null ? String.raw`
   if [ -f /opt/vps-traffic/agent.sh ] &&
      echo "$hash  /opt/vps-traffic/agent.sh" | sha256sum -c - >/dev/null 2>&1; then
+    systemctl is-active --quiet vps-traffic-agent || {
+      echo "Agent 版本匹配，但服务未运行或状态查询失败，请检查 systemctl status vps-traffic-agent" >&2
+      exit 1
+    }
     echo "Agent 已是面板指定版本，无需升级"
     exit 0
   fi` : "";
@@ -2561,7 +2579,10 @@ function renderLatForm(el, t) {
       </div>
     </form></div>`;
   const f = $("#latForm");
-  const sync = () => { $("#portWrap").style.visibility = f.kind.value === "tcp" ? "" : "hidden"; };
+  const sync = () => {
+    f.port.disabled = f.kind.value !== "tcp";
+    $("#portWrap").style.visibility = f.port.disabled ? "hidden" : "";
+  };
   f.kind.onchange = sync; sync();
   $("#selAll").onclick = () => f.querySelectorAll("#latSrv input").forEach(i => i.checked = true);
   $("#selNone").onclick = () => f.querySelectorAll("#latSrv input").forEach(i => i.checked = false);
@@ -2579,7 +2600,7 @@ function renderLatForm(el, t) {
     catch (e) { if (editing()) $("#latErr").textContent = e.message; }
   };
   bindSaveForm("#latForm", "#latErr", async () => {
-    const body = {name: f.name.value, kind: f.kind.value, host: f.host.value.trim(), port: +f.port.value,
+    const body = {name: f.name.value, kind: f.kind.value, host: f.host.value.trim(), port: f.port.disabled ? 0 : +f.port.value,
                   interval: +f.interval.value, servers: [...f.querySelectorAll("#latSrv input:checked")].map(i => +i.value)};
     await api(t.id ? `/api/latency/${t.id}` : "/api/latency", {method: t.id ? "PUT" : "POST", body: JSON.stringify(body)});
     await saved("已保存");
@@ -2764,6 +2785,36 @@ function renderOrder() {
 }
 
 /* ---------- 设置：密码、备份、还原 ---------- */
+let restoring = false;
+let settingsWrite = null, themeChoice = 0;
+// 多次打开设置也共用一条写入队列。提交时就固定表单值，前一笔失败不影响下一笔。
+async function writeSettings(meta, values) {
+  const send = () => {
+    if (meta !== META || restoring || $("#mainView").hidden)
+      throw new Error("面板状态已改变，请重新打开设置");
+    return api("/api/settings", {method:"POST", body:JSON.stringify(values)});
+  };
+  const request = settingsWrite ? settingsWrite.then(send, send) : send();
+  settingsWrite = request;
+  try { return await request; }
+  finally { if (settingsWrite === request) settingsWrite = null; }
+}
+function bindSettings(selector, error, values, saved) {
+  const form = $(selector), meta = META;
+  bindSaveForm(selector, error, async current => {
+    const r = await writeSettings(meta, values(form));
+    if (meta === META) saved(r, current());
+  });
+}
+
+function syncRestoreControls() {
+  const file = $("#restoreFile"), btn = $("#restoreBtn");
+  if (!file || !btn) return;
+  file.disabled = restoring;
+  btn.disabled = restoring || !file.files.length;
+  btn.textContent = restoring ? "还原中…" : "还原这份备份";
+}
+
 function openSettings() {
   CUR = null;
   openSheet(`${panelTop("设置")}
@@ -2815,7 +2866,7 @@ function openSettings() {
     </div>
     <div class="card">
       <h3>离线通知</h3>
-      <p class="hint" style="margin-bottom:12px">VPS 超过设定时间没有上报就算离线，离线和恢复上线时各发一条 Telegram 消息；多台同时离线或恢复会合并成一条。面板刚重启的几分钟内不判定离线，避免误报。单台服务器可以在它的“设置”分页里关掉通知。</p>
+      <p class="hint" style="margin-bottom:12px">VPS 超过判定时间未上报时，面板会通过 Telegram 通知离线和恢复情况。多台同时变化时合并发送，消息过长会分段。面板刚重启的几分钟内不判定离线，避免误报。单台服务器可以在它的“设置”分页里关掉通知。</p>
       <p class="hint" style="margin-bottom:12px" id="tgState">${META.telegram ? "Telegram：已配置" : "Telegram：<b>未配置</b>。在面板机器的 <code>/etc/vps-traffic-panel.env</code> 里填 <code>VT_TG_TOKEN</code> 和 <code>VT_TG_CHAT</code>，再 <code>systemctl restart vps-traffic-panel</code>。"}</p>
       <form id="ntForm">
         <div class="grid2">
@@ -2869,33 +2920,42 @@ function openSettings() {
       + "调短间隔后，仍在等待的节点下次上报才会使用新间隔。";
   };
   ntHint();
-  $("#ntForm").onsubmit = async e => {
-    e.preventDefault();
-    try {
-      const r = await api("/api/settings", {method: "POST", body: JSON.stringify({offline_notify: e.target.on.value === "1", offline_after: Math.round(+e.target.after.value * 60)})});
-      Object.assign(META, {offline_notify: r.offline_notify, offline_after: r.offline_after, offline_effective: r.offline_effective});
-      $("#ntErr").textContent = ""; ntHint(); toast("已保存离线通知设置");
-    } catch (err) { $("#ntErr").textContent = err.message; }
-  };
-  $("#ntTest").onclick = async () => {
+  bindSettings("#ntForm", "#ntErr", f => ({offline_notify: f.on.value === "1", offline_after: Math.round(+f.after.value * 60)}), (r, current) => {
+    Object.assign(META, {offline_notify: r.offline_notify, offline_after: r.offline_after, offline_effective: r.offline_effective});
+    if (current) { ntHint(); toast("已保存离线通知设置"); }
+  });
+  const testBtn = $("#ntTest"), seq = detailSeq;
+  testBtn.onclick = async () => {
+    if (testBtn.disabled || seq !== detailSeq) return;
+    testBtn.disabled = true;
     $("#ntErr").textContent = "";
-    try { await api("/api/notify/test", {method: "POST"}); toast("已发送，请查看 Telegram"); }
-    catch (err) { $("#ntErr").textContent = err.message; }
+    try { await api("/api/notify/test", {method: "POST"}); if (seq === detailSeq) toast("已发送，请查看 Telegram"); }
+    catch (err) { if (seq === detailSeq) $("#ntErr").textContent = err.message; }
+    finally { testBtn.disabled = false; }
   };
-  $("#nameForm").onsubmit = async e => {
-    e.preventDefault();
-    try {
-      const r = await api("/api/settings", {method: "POST", body: JSON.stringify({site_name: e.target.site_name.value})});
-      META.site_name = r.site_name; applySiteName(r.site_name); $("#nameErr").textContent = ""; toast("已保存面板名称");
-    } catch (err) { $("#nameErr").textContent = err.message; }
-  };
+  bindSettings("#nameForm", "#nameErr", f => ({site_name: f.site_name.value}), (r, current) => {
+    META.site_name = r.site_name; applySiteName(r.site_name);
+    if (current) toast("已保存面板名称");
+  });
   renderOrder();
+  const themeMeta = META;
+  function selectTheme(value) {
+    window.__theme.set(value);
+    $("#themeSeg")?.querySelectorAll("button").forEach(x => x.classList.toggle("on", x.dataset.themeOpt === value));
+  }
   $("#themeSeg").querySelectorAll("button").forEach(b => b.onclick = async () => {
-    const v = b.dataset.themeOpt;
-    window.__theme.set(v);
-    $("#themeSeg").querySelectorAll("button").forEach(x => x.classList.toggle("on", x === b));
-    try { await api("/api/settings", {method: "POST", body: JSON.stringify({theme: v})}); toast("已切换主题"); }
-    catch (e) { toast(e.message); }
+    const v = b.dataset.themeOpt, choice = ++themeChoice;
+    selectTheme(v);
+    try {
+      await writeSettings(themeMeta, {theme:v});
+      if (themeMeta !== META) return;
+      META.theme = v;
+      if (choice === themeChoice && seq === detailSeq) toast("已切换主题");
+    } catch (e) {
+      if (themeMeta !== META || choice !== themeChoice) return;
+      selectTheme(META.theme || "dark");
+      if (seq === detailSeq) toast(e.message);
+    }
   });
   // 每次上报（含系统信息）连同 TCP 握手约 1.3 KB
   const perMonth = n => Math.max(1, Math.round(1300 * 86400 * 30 / n / 1048576));
@@ -2906,31 +2966,30 @@ function openSettings() {
       `每台 VPS 的上报流量：一直开着面板约 ${perMonth(a)} MB/月，一直没人看约 ${perMonth(Math.max(a, b))} MB/月，实际在两者之间。`;
   };
   ivHint(); ivf.interval.oninput = ivHint; ivf.idle_interval.oninput = ivHint;
-  ivf.onsubmit = async e => {
-    e.preventDefault();
-    try {
-      const r = await api("/api/settings", {method: "POST", body: JSON.stringify({interval: +ivf.interval.value, idle_interval: +ivf.idle_interval.value})});
-      META.interval = r.interval; META.idle_interval = r.idle_interval; META.offline_effective = r.offline_effective; ntHint(); $("#ivErr").textContent = ""; startLive();
-      toast(`已保存：实时 ${r.interval} 秒，空闲 ${r.idle_interval} 秒`);
-    } catch (err) { $("#ivErr").textContent = err.message; }
-  };
+  bindSettings("#ivForm", "#ivErr", f => ({interval: +f.interval.value, idle_interval: +f.idle_interval.value}), (r, current) => {
+    META.interval = r.interval; META.idle_interval = r.idle_interval; META.offline_effective = r.offline_effective;
+    if (!$("#mainView").hidden) startLive();
+    if (current) { ntHint(); toast(`已保存：实时 ${r.interval} 秒，空闲 ${r.idle_interval} 秒`); }
+  });
   $("#logoutBtn").onclick = async () => { await api("/api/logout", {method: "POST"}); showLogin(); };
-  $("#pwForm").onsubmit = async e => {
-    e.preventDefault();
-    const f = e.target;
+  bindSaveForm("#pwForm", "#pwErr", async current => {
+    const f = $("#pwForm");
     if (f.new.value !== f.confirm.value) return $("#pwErr").textContent = "两次输入的新密码不一致";
-    try {
-      await api("/api/password", {method: "POST", body: JSON.stringify({old: f.old.value, new: f.new.value})});
-      f.reset(); $("#pwErr").textContent = ""; toast("已修改密码");
-    } catch (err) { $("#pwErr").textContent = err.message; }
-  };
+    await api("/api/password", {method: "POST", body: JSON.stringify({old: f.old.value, new: f.new.value})});
+    if (current()) { f.reset(); toast("已修改密码"); }
+  });
 
   const file = $("#restoreFile"), btn = $("#restoreBtn");
-  file.onchange = () => { btn.disabled = !file.files.length; $("#restoreErr").textContent = ""; };
+  syncRestoreControls();
+  file.onchange = () => { syncRestoreControls(); $("#restoreErr").textContent = ""; };
   btn.onclick = async () => {
-    const f = file.files[0], seq = detailSeq; if (!f) return;
+    const f = file.files[0], seq = detailSeq; if (restoring || !f) return;
+    if (settingsWrite) {
+      $("#restoreErr").textContent = "正在保存设置，请在保存完成后再还原。";
+      return;
+    }
     if (!confirm(`用“${f.name}”替换当前面板的所有数据？`)) return;
-    btn.disabled = true; btn.textContent = "还原中…"; $("#restoreErr").textContent = "";
+    restoring = true; syncRestoreControls(); $("#restoreErr").textContent = "";
     try {
       const r = await fetch("/api/restore", {method: "POST", credentials: "same-origin",
         headers: {"Content-Type": "application/octet-stream", "X-VT-Request": "1"}, body: f});
@@ -2949,7 +3008,7 @@ function openSettings() {
     } catch (e) {
       if (seq === detailSeq) $("#restoreErr").textContent = e.message;
     } finally {
-      btn.textContent = "还原这份备份"; btn.disabled = !file.files.length;
+      restoring = false; syncRestoreControls();
     }
   };
 }

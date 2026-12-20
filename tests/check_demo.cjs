@@ -37,3 +37,45 @@ test("演示版六小时监控使用与面板一致的分桶", async()=>{
   const rows = await api("servers/"+id+"/metrics?range=6h");
   assert.ok(rows.length>1 && rows.length<=241, String(rows.length));
 });
+
+test("演示版保存单机通知开关，离线和未上报节点没有实时速率", async()=>{
+  const api = demo();
+  await api("login","POST",{password:"demo"});
+  const {id} = await api("servers","POST",{name:"test",notify_offline:false});
+  const path = "servers/"+id;
+  const node = await api(path);
+  assert.equal(node.notify_offline,false);
+  assert.equal(node.rate_rx,null);
+  await api(path,"PUT",{notify_offline:true});
+  assert.equal((await api(path)).notify_offline,true);
+  await api(path,"PUT",{notify_offline:false});
+  await api(path,"PUT",{name:"test2"});
+  assert.equal((await api(path)).notify_offline,false);
+  const offline = (await api("servers")).find(s=>s.last_seen && !s.online);
+  assert.equal(offline.rate_tx,null);
+});
+
+test("演示版新增延迟目标有测量值，未上报节点不生成历史",async()=>{
+  const api = demo();
+  await api("login","POST",{password:"demo"});
+  const {id} = (await api("servers")).find(s=>s.online);
+  const fresh = await api("servers","POST",{name:"new"});
+  const task = await api("latency","POST",{host:"example.com",kind:"icmp",servers:[id,fresh.id]});
+  const read = async sid => (await api("servers/"+sid+"/latency?range=1h")).tasks.find(t=>t.id===task.id);
+  const active = await read(id), waiting = await read(fresh.id);
+  assert.ok(active.points.length && active.points.every(p=>Number.isFinite(p[1])));
+  assert.ok(Number.isFinite(active.stats.last) && Number.isFinite(active.stats.avg));
+  assert.deepEqual(waiting.points,[]);
+  assert.equal(waiting.stats.loss,null);
+  assert.equal(waiting.stats.last,null);
+});
+
+test("演示版设置校验失败后不改变任何字段",async()=>{
+  const api = demo();
+  await api("login","POST",{password:"demo"});
+  const before = await api("meta");
+  await assert.rejects(api("settings","POST",{interval:7,offline_after:2}));
+  assert.equal((await api("meta")).interval,before.interval);
+  await api("settings","POST",{theme:"light"});
+  assert.equal((await api("meta")).theme,"light");
+});

@@ -436,18 +436,10 @@ def offline_after(last_interval=0):
 
 
 def set_notify(enabled=None, after=None):
-    with txn() as conn:
-        if enabled is not None:
-            set_setting(conn, "offline_notify", "1" if enabled else "0")
-        if after is not None:
-            try:
-                n = int(after)
-            except (TypeError, ValueError):
-                raise ValueError("离线判定时间须为整数")
-            if not 60 <= n <= 3600:
-                raise ValueError("离线判定时间须在 1–60 分钟")
-            set_setting(conn, "offline_after", str(n))
-    load_interval()
+    changes = {"offline_after": after}
+    if enabled is not None:
+        changes["offline_notify"] = enabled
+    save_settings(changes)
 
 
 DEFAULT_SITE_NAME = "VPS 流量"
@@ -472,28 +464,49 @@ def get_theme():
 
 
 def set_site_name(name):
-    name = re.sub(r"[\x00-\x1f<>]", "", str(name)).strip()
-    if not 1 <= len(name) <= 40:
-        raise ValueError("面板名称须为 1–40 个字符")
-    with txn() as conn:
-        set_setting(conn, "site_name", name)
+    save_settings({"site_name": name})
 
 
 def set_intervals(live=None, idle=None):
+    save_settings({"interval": live, "idle_interval": idle})
+
+
+def save_settings(changes):
+    """同一请求内的所有设置一起校验、一起提交，失败时保留原设置。"""
     vals = {}
-    for key, v in (("interval", live), ("idle_interval", idle)):
+    for key in ("interval", "idle_interval", "offline_after"):
+        v = changes.get(key)
         if v is None:
             continue
+        offline = key == "offline_after"
         try:
             n = int(v)
-        except (TypeError, ValueError):
-            raise ValueError("间隔须为 1–300 的整数")
-        if not 1 <= n <= 300:
+            if isinstance(v, bool) or isinstance(v, float) and n != v:
+                raise ValueError
+        except (TypeError, ValueError, OverflowError):
+            raise ValueError("离线判定时间须为整数" if offline else "间隔须为 1–300 的整数")
+        if offline and not 60 <= n <= 3600:
+            raise ValueError("离线判定时间须在 1–60 分钟")
+        if not offline and not 1 <= n <= 300:
             raise ValueError("间隔须在 1–300 秒")
-        vals[key] = n
+        vals[key] = str(n)
+    if "site_name" in changes:
+        name = re.sub(r"[\x00-\x1f<>]", "", str(changes["site_name"])).strip()
+        if not 1 <= len(name) <= 40:
+            raise ValueError("面板名称须为 1–40 个字符")
+        vals["site_name"] = name
+    if "theme" in changes:
+        if changes["theme"] not in THEMES:
+            raise ValueError("主题无效")
+        vals["theme"] = changes["theme"]
+    if "offline_notify" in changes:
+        enabled = changes["offline_notify"]
+        if enabled not in (True, False, 0, 1, "0", "1"):
+            raise ValueError("通知开关无效")
+        vals["offline_notify"] = "1" if enabled in (True, 1, "1") else "0"
     with txn() as conn:
-        for k, n in vals.items():
-            set_setting(conn, k, str(n))
+        for key, value in vals.items():
+            set_setting(conn, key, value)
     load_interval()
 
 
@@ -1229,10 +1242,13 @@ def clean_latency_input(b):
     for k in ("name", "kind", "host", "port", "interval"):
         if isinstance(b.get(k), (dict, list)):
             raise ValueError(f"字段 {k} 格式错误")
-    name = re.sub(r"[\x00-\x1f]", "", str(b.get("name") or "")).strip()[:40]
+    name = re.sub(r"[\x00-\x1f]", "", str(b.get("name") or "")).strip()
     host = str(b.get("host") or "").strip().strip("[]").lower()
     if not valid_probe_host(host):
         raise ValueError("目标须为 IP 或域名，例如 1.1.1.1、2606:4700::1111、example.com")
+    # 未填别名时会保存完整域名。编辑或还原时不能将其当作自定义别名截断。
+    if name != host:
+        name = name[:40]
     kind = b.get("kind") or "icmp"
     if kind not in ("icmp", "tcp"):
         raise ValueError("测试方式无效")
@@ -1906,8 +1922,12 @@ def normalize_restored(conn):
                  (MAX_QUOTA_GB,))
     conn.execute("UPDATE cycles SET billing='sum' WHERE billing NOT IN ('sum','out','in','max')")
     conn.execute("UPDATE cycles SET closed=CASE WHEN closed=1 THEN 1 ELSE 0 END")
-    if conn.execute("""SELECT 1 FROM cycles WHERE closed=0 AND end_ts IS NOT NULL
-                       AND (end_ts<0 OR end_ts<=start_ts) LIMIT 1""").fetchone():
+    if conn.execute("""SELECT 1 FROM cycles WHERE closed=0 GROUP BY server_id
+                       HAVING COUNT(*)>1 LIMIT 1""").fetchone():
+        raise ValueError("备份内同一服务器存在多个未结清周期")
+    if conn.execute("""SELECT 1 FROM cycles c JOIN servers s ON c.server_id=s.id
+                       WHERE c.closed=0 AND ((s.reset_type='manual') != (c.end_ts IS NULL)
+                       OR c.end_ts<0 OR c.end_ts<=c.start_ts) LIMIT 1""").fetchone():
         raise ValueError("备份内当前周期的结束时间无效")
     conn.execute("UPDATE cycles SET closed_reason='manual' WHERE closed_reason IS NOT NULL AND closed_reason NOT IN ('auto','manual')")
     conn.execute("UPDATE cycles SET alert_level=0 WHERE alert_level NOT IN (0,80,95,100)")
@@ -2556,20 +2576,7 @@ class Handler(BaseHTTPRequestHandler):
                                         "interval": REPORT_INTERVAL, "idle_interval": IDLE_INTERVAL,
                                         "site_name": get_site_name(), "theme": get_theme(), "agent": AGENT_PIN, **self.notify_meta()})
         if path == "/api/settings" and method == "POST":
-            b = self.read_json()
-            set_intervals(b.get("interval"), b.get("idle_interval"))
-            if "site_name" in b:
-                set_site_name(b["site_name"])
-            if "theme" in b:
-                if b["theme"] not in THEMES:
-                    raise ValueError("主题无效")
-                with txn() as conn:
-                    set_setting(conn, "theme", b["theme"])
-            if "offline_notify" in b or "offline_after" in b:
-                v = b.get("offline_notify")
-                if "offline_notify" in b and v not in (True, False, 0, 1, "0", "1"):
-                    raise ValueError("通知开关无效")
-                set_notify(v in (True, 1, "1") if "offline_notify" in b else None, b.get("offline_after"))
+            save_settings(self.read_json())
             return self.send_json(200, {"ok": True, "interval": REPORT_INTERVAL, "idle_interval": IDLE_INTERVAL,
                                         "site_name": get_site_name(), **self.notify_meta()})
         if path == "/api/notify/test" and method == "POST":
