@@ -1605,7 +1605,7 @@ const keepLogin = on => { try { on ? localStorage.setItem(LS_KEY, String(Date.no
     const gm = path.match(/^\/api\/groups\/(\d+)$/);
     if (gm) {
       const i = GR.findIndex(g => g.id === +gm[1]); if (i < 0) return R(404, {error: "分组不存在"});
-      if (method === "DELETE") GR.splice(i, 1); else { GR[i].name = String(body.name || "").trim() || GR[i].name; GR[i].servers = body.servers || []; }
+      if (method === "DELETE") GR.splice(i, 1); else { GR[i].name = String(body.name || "").trim() || GR[i].name; GR[i].servers = body.servers ?? GR[i].servers; }
       return R(200, {ok: true});
     }
     // ---- 延迟监测（演示数据：按任务和时间生成的稳定伪随机曲线）
@@ -1623,7 +1623,7 @@ const keepLogin = on => { try { on ? localStorage.setItem(LS_KEY, String(Date.no
     if (lm) {
       const i = LT.findIndex(t => t.id === +lm[1]); if (i < 0) return R(404, {error: "测试目标不存在"});
       if (method === "DELETE") LT.splice(i, 1);
-      else Object.assign(LT[i], {name: body.name || body.host, kind: body.kind, host: body.host, port: body.kind === "tcp" ? +body.port : 0, interval: +body.interval, servers: body.servers});
+      else Object.assign(LT[i], {name: body.name || body.host, kind: body.kind, host: body.host, port: body.kind === "tcp" ? +body.port : 0, interval: +body.interval, servers: body.servers ?? LT[i].servers});
       return R(200, {ok: true});
     }
     const m = path.match(/^\/api\/servers\/(\d+)(?:\/(daily|hourly|cycles|reset|token|metrics|latency))?$/);
@@ -1634,6 +1634,7 @@ const keepLogin = on => { try { on ? localStorage.setItem(LS_KEY, String(Date.no
     if (!sub && method === "PUT") {
       const c = curCycle(s, now);
       Object.assign(s, clean(body, true));
+      if (body.anchor === null) s.anchor = iso(s.created_at);
       setGroups(s.id, body.groups);
       c.end = nextB(s, now); c.quota_gb = s.quota_gb; c.billing = s.billing;
       return R(200, {ok: true});
@@ -1726,12 +1727,57 @@ let META = {}, SERVERS = [], CUR = null, TAB = "monitor", MRANGE = "live", lastC
 let DRANGE = null;   // 详情页区间 {start, end}
 let GRANGE = null;   // 区间统计 {start, end}
 
-async function api(path, opt = {}) {
-  const r = await fetch(path, {credentials:"same-origin", headers:{"Content-Type":"application/json", "X-VT-Request":"1"}, ...opt});
+const detailReads = new Set();
+let pendingWrites = 0;
+function requestHeaders(write, type = "application/json") {
+  const headers = {"Content-Type":type, "X-VT-Request":"1"};
+  if (write && META.db_revision) headers["X-VT-Revision"] = META.db_revision;
+  return headers;
+}
+function validReply(path, data, write) {
+  if (!data || typeof data !== "object") return false;
+  const interval = v => Number.isInteger(v) && v >= 1 && v <= 300;
+  const token = typeof data.token === "string" && /^[A-Za-z0-9_-]{16,128}$/.test(data.token);
+  const id = Number.isSafeInteger(data.id) && data.id > 0;
+  if (!write) {
+    if (path === "/api/meta") return interval(data.interval) && interval(data.idle_interval);
+    if (path === "/api/servers" || path === "/api/groups") return Array.isArray(data);
+    if (/^\/api\/servers\/\d+$/.test(path)) return id && token && data.cycle && data.today;
+    return true;
+  }
+  if (path === "/api/restore") return typeof data.safety_copy === "string" &&
+    [data.servers, data.cycles, data.hourly].every(v => Number.isInteger(v) && v >= 0);
+  if (path === "/api/servers") return id && token;
+  if (path.endsWith("/token")) return token;
+  if (path === "/api/groups" || path === "/api/latency") return id;
+  if (path === "/api/settings" && !(interval(data.interval) && interval(data.idle_interval)
+      && typeof data.site_name === "string" && typeof data.offline_notify === "boolean"
+      && Number.isFinite(data.offline_after) && Number.isFinite(data.offline_effective))) return false;
+  return data.ok === true;
+}
+async function readReply(r, path, write) {
   if (r.status === 401 && path !== "/api/login" && path !== "/api/password") { showLogin(); throw new Error("未登录"); }
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.error || r.statusText);
-  return j;
+  const data = await r.json().catch(() => null);
+  if (!r.ok) throw new Error(data?.error || r.statusText || "请求失败");
+  if (!validReply(path,data,write)) throw new Error(write
+    ? "响应异常，无法确认操作结果。请刷新页面核对后再操作。" : "面板返回的数据格式异常，请稍后重试。");
+  return data;
+}
+async function api(path, opt = {}) {
+  const write = !!opt.method && opt.method !== "GET";
+  if (write && restoring) throw new Error("正在还原备份，请稍后再操作。");
+  if (write) ++pendingWrites;
+  // 只对读请求设置超时。关闭详情时同时停止读取响应体，不影响正在提交的写入。
+  const controller = !write && typeof AbortController !== "undefined" ? new AbortController() : null;
+  if (controller && /^\/api\/(servers\/\d+|range\b)/.test(path)) detailReads.add(controller);
+  const timeout = controller && setTimeout(() => controller.abort(), 20000);
+  try {
+    const r = await fetch(path, {credentials:"same-origin", headers:requestHeaders(write), signal:controller?.signal, ...opt});
+    return await readReply(r, path, write);
+  } finally {
+    if (controller) { clearTimeout(timeout); detailReads.delete(controller); }
+    if (write) --pendingWrites;
+  }
 }
 const GiB = 1024 ** 3;
 function fb(n) {
@@ -2613,9 +2659,13 @@ function sortedServers(rows) {
   return [...rows].sort((a,b) => score(b) - score(a));
 }
 
+// 仅在旧接口没有双栈字段时才使用兼容地址。空的双栈字段代表地址已过期。
+function addresses(s) {
+  return "ip4" in s || "ip6" in s ? [s.ip4, s.ip6] : [s.ip];
+}
 function renderCards() {
   const el = $("#list"), sv = visibleServers(), q = $("#search").value.trim().toLowerCase();
-  const rows = sortedServers(q ? sv.filter(s=>[s.name,s.ip,s.ip4,s.ip6,s.hostname].some(v=>v?.toLowerCase().includes(q))) : sv);
+  const rows = sortedServers(q ? sv.filter(s=>[s.name,...addresses(s),s.hostname].some(v=>v?.toLowerCase().includes(q))) : sv);
   // 同一批服务器更新时复用原按钮，排名变化时只移动位置有变化的卡片。
   const cards = rows.length && el.children?.length === rows.length
     ? new Map(Array.from(el.children, node => [node.dataset.id, node])) : null;
@@ -2821,6 +2871,11 @@ function statWells(items) {
 
 /* ---------- 侧滑面板 ---------- */
 let detailSeq = 0, sheetTrigger = null;
+function invalidateDetail() {
+  ++detailSeq;
+  for (const controller of detailReads) controller.abort();
+  detailReads.clear();
+}
 function setPanel(html, keepTab = false) {
   const panel = $("#panel");
   panel.innerHTML = html;
@@ -2832,7 +2887,7 @@ function setPanel(html, keepTab = false) {
 }
 function openSheet(html) {
   if (cancelOrderDrag) cancelOrderDrag();
-  ++detailSeq;
+  invalidateDetail();
   // 面板内切换页面时，保留最初打开它的首页按钮。
   if (!$("#mainView").inert) sheetTrigger = document.activeElement;
   $("#mainView").inert = true;
@@ -2841,7 +2896,7 @@ function openSheet(html) {
 }
 function hideSheet() {
   if (cancelOrderDrag) cancelOrderDrag();
-  ++detailSeq;
+  invalidateDetail();
   $("#sheet").classList.remove("open"); document.body.style.overflow = ""; CUR = null;
   $("#mainView").inert = false;
   const trigger = sheetTrigger;
@@ -2849,12 +2904,14 @@ function hideSheet() {
   if (trigger?.isConnected && !$("#mainView").hidden) trigger.focus({preventScroll:true});
 }
 function closeSheet() {
+  if (restoring) return;
   hideSheet();
   refresh();
 }
 const panelTop = title => `<div class="panel-top"><h2 id="panelTitle">${title}</h2><button class="btn" id="closeBtn">关闭</button></div>`;
 
 async function openDetail(id,tab = "monitor") {
+  if (restoring) return;
   CUR = id; TAB = tab; MRANGE = "live"; DRANGE = null;
   openSheet(panelTop("加载中…"));
   await renderDetail();
@@ -2892,7 +2949,8 @@ async function updateDetailHead() {
 }
 
 async function renderDetail() {
-  const id = CUR, tab = TAB, seq = ++detailSeq;
+  invalidateDetail();
+  const id = CUR, tab = TAB, seq = detailSeq;
   const current = () => seq === detailSeq && id === CUR && tab === TAB;
   let s;
   try { s = await api(`/api/servers/${id}`); }
@@ -2946,7 +3004,7 @@ function monitorInfo(s) {
     ["系统", i.os], ["内核", i.kernel],
     ["CPU", i.cpu_model ? i.cpu_model + (i.cores ? `（${i.cores} 核）` : "") : ""],
     ["架构 / 虚拟化", [i.arch, i.virt && i.virt !== "none" ? i.virt : (i.virt === "none" ? "物理机" : "")].filter(Boolean).join(" / ")],
-    ...(s.ip4 || s.ip6 ? [["IPv4", s.ip4], ["IPv6", s.ip6]] : [["IP", s.ip]]),
+    ...(s.ip4 || s.ip6 ? [["IPv4", s.ip4], ["IPv6", s.ip6]] : [["IP", addresses(s)[0]]]),
     ["Agent 版本", s.last_seen ? `${s.agent_ver || "旧版"}${s.agent_outdated ? "（需更新）" : s.agent_ver ? "（最新）" : ""}` : ""], ["运行时间", y ? durText(y.uptime) : ""], ["主机名", s.hostname], ["网卡", s.iface],
     ["历史下行峰值", bandwidth(s.peak_rx)], ["历史上行峰值", bandwidth(s.peak_tx)],
   ];
@@ -2993,7 +3051,7 @@ async function loadCharts() {
   }
   if (!current()) return;
   lastCharts = Date.now();
-  if (pts.length < 2) {
+  if (!pts.length) {
     $("#charts").innerHTML = `<div class="card empty">${rng === "live"
       ? "暂无监控数据。新版 Agent 上报一两次后这里就会出现图表；旧版 Agent 需要在 VPS 上重新运行一次安装命令。"
       : "这个时间范围内的数据还不够，Agent 运行几分钟后就会出现。"}</div>`;
@@ -3025,13 +3083,21 @@ function niceMax(v) {
   for (const m of [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10]) if (m * e >= v) return m * e;
   return 10 * e;
 }
+// 历史桶宽与服务端 minute_bucket(span, 240) 一致。低频上报允许跨过空分钟。
+function chartGap(pts, rng) {
+  const period = Math.max(META.interval || 3, META.idle_interval || 3);
+  // 刚启动时，服务端可能用最近 1 小时的分钟数据填充实时图。
+  if (rng === "live" && !pts.every(p => p.ts % 60 === 0)) return Math.max(15, period * 1.5);
+  const bucket = ({"1h":60, "6h":120, "24h":360, "7d":2520})[rng] || 60;
+  return Math.ceil((period + 10) / bucket) * bucket;
+}
 function lineChart(pts, series, fmt, opt, rng) {
   const id = "l" + (++chartSeq);
   const W = 600, H = 220, L = 86, R = 10, T = 26, B = 28;
   const x0 = pts[0].ts, x1 = pts[pts.length - 1].ts;
   const vals = series.flatMap(([k]) => pts.map(p => +p[k] || 0));
   const ymax = opt.max ?? niceMax(Math.max(0, ...vals) * 1.05);
-  const X = t => L + (t - x0) / Math.max(1, x1 - x0) * (W - L - R);
+  const X = t => L + (x1 === x0 ? .5 : (t - x0) / (x1 - x0)) * (W - L - R);
   const Y = v => T + (1 - Math.min(v, ymax) / ymax) * (H - T - B);
   let grid = "", xl = "", lines = "";
   for (let i = 0; i <= 4; i++) {
@@ -3041,19 +3107,34 @@ function lineChart(pts, series, fmt, opt, rng) {
   }
   const tl = t => rng === "7d" ? fd(t, true).slice(5, 10) : rng === "multi" ? fd(t, true).slice(5, 16) : fd(t, true).slice(11, 16);
   for (let i = 0; i <= 4; i++) {
+    if (x1 === x0 && i !== 2) continue;
     const t = x0 + (x1 - x0) * i / 4;
     xl += `<text x="${X(t)}" y="${H - 6}" font-size="14" text-anchor="${i === 0 ? "start" : i === 4 ? "end" : "middle"}" fill="var(--muted)">${tl(t)}</text>`;
   }
+  const maxGap = chartGap(pts,rng);
   series.forEach(([k, , color, dash], si) => {
-    let d = "", pen = false;
-    for (const p of pts) {
-      const v = p[k];
-      if (v == null) { pen = false; continue; }
-      d += `${pen ? "L" : "M"}${X(p.ts).toFixed(1)},${Y(+v).toFixed(1)}`; pen = true;
+    const gap = opt.gaps?.[si] || maxGap;
+    let d = "", fill = "", run = "";
+    let first, last;
+    function finish() {
+      if (!run) return;
+      if (last !== first && opt.area && si === 0)
+        fill += run + `L${X(last).toFixed(1)},${Y(0)}L${X(first).toFixed(1)},${Y(0)}Z`;
+      // 单独的 M 不显示，圆头短线用来标识孤立采样。
+      d += run + (last === first ? "h.1" : "");
+      run = "";
     }
-    // 数据有缺口时只画分段折线，避免底色跨越缺测区间。
-    if (opt.area && si === 0 && d && pts.every(p => p[k] != null))
-      lines += `<path d="${d}L${X(x1).toFixed(1)},${Y(0)}L${X(x0).toFixed(1)},${Y(0)}Z" fill="${color}" opacity=".12"/>`;
+    for (const p of pts) {
+      if (opt.gaps && !(k in p)) continue; // 其他探测任务的独立采样时刻
+      const v = p[k];
+      if (v == null || (run && p.ts - last > gap)) finish();
+      if (v == null) continue;
+      if (!run) first = p.ts;
+      last = p.ts;
+      run += `${run ? "L" : "M"}${X(p.ts).toFixed(1)},${Y(+v).toFixed(1)}`;
+    }
+    finish();
+    if (fill) lines += `<path d="${fill}" fill="${color}" opacity=".12"/>`;
     lines += `<path d="${d}" fill="none" stroke="${color}" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"${dash ? ' stroke-dasharray="6 5" opacity=".6"' : ""}/>`;
   });
   setTimeout(() => {
@@ -3255,7 +3336,7 @@ function serverForm(s = {}) {
     </div>
     <div class="grid2" data-for="interval">
       <label>间隔天数<input name="interval_days" type="number" min="1" max="3650" value="${+s.interval_days || 30}"></label>
-      <label>起算日期<input name="anchor" type="date" value="${s.anchor || ""}"></label>
+      <label>起算日期（留空使用创建日）<input name="anchor" type="date" value="${s.anchor || ""}"></label>
     </div>
     ${GROUPS.length ? `<div><span class="hint">所属分组（可多选）</span>
       <div class="checks" id="srvGroups" style="margin-top:6px">${GROUPS.map(g => `<label><input type="checkbox" value="${g.id}" ${s.id && g.servers.includes(s.id) ? "checked" : (!s.id && GROUP === g.id ? "checked" : "")}>${esc(g.name)}</label>`).join("")}</div></div>` : ""}
@@ -3309,7 +3390,7 @@ function bindForm(onSubmit, original = null) {
     const d = Object.fromEntries(new FormData(f));
     for (const key of ["quota_gb", "reset_day", "interval_days"]) if (key in d) d[key] = +d[key];
     d.notify_offline = f.notify_offline.checked;
-    if (!d.anchor) delete d.anchor;
+    if (d.anchor === "") d.anchor = null;
     if (original) {
       // 只写用户改过的字段。服务器返回的 country 可能是自动识别值，输入框对应手动设置。
       for (const key of Object.keys(d)) {
@@ -3648,17 +3729,22 @@ function drawLatency() {
     if (Number.isFinite(p[2])) lossMax = Math.max(lossMax ?? 0, p[2]);
   }));
   const ts = [...tsSet].sort((a, b) => a - b);
-  if (ts.length < 2 || !vis.length) {
+  if (!ts.length || !vis.length) {
     $("#latChart").innerHTML = `<p class="hint" style="padding:30px 0;text-align:center">${vis.length ? "数据点还不够画曲线" : "没有选中的目标"}</p>`;
     $("#lossChart").textContent = vis.length && lossMax == null ? "暂无有效发包记录，无法统计丢包率" : "";
     return;
   }
   const rows = ts.map(t => ({ts: t}));
+  const bucket = d.bucket || 60;
+  const gaps = vis.map(([t]) => Math.ceil(((t.interval || 60) + 5) / bucket) * bucket);
   vis.forEach(([t]) => {
     const m = new Map(t.points.map(p => [p[0], p]));
     let lat = ts.map(x => m.has(x) ? m.get(x)[1] : null);
     if (LAT.smooth) lat = smooth(lat);
-    ts.forEach((x, i) => { rows[i]["l" + t.id] = lat[i]; rows[i]["p" + t.id] = m.has(x) ? m.get(x)[2] : null; });
+    ts.forEach((x, i) => {
+      if (!m.has(x)) return;
+      rows[i]["l" + t.id] = lat[i]; rows[i]["p" + t.id] = m.get(x)[2];
+    });
   });
   const rng = d.end - d.start > 86400 ? "multi" : "1h";
   const onTip = p => {
@@ -3666,10 +3752,10 @@ function drawLatency() {
     box.innerHTML = p ? `<span>${fd(p.ts, true).slice(5)}</span>` + vis.map(([t, i]) =>
       `<span><i style="background:${latColor(i)}"></i>${esc(t.name)} ${fms(p["l" + t.id])}${p["p" + t.id] ? `（丢包 ${p["p" + t.id].toFixed(1)}%）` : ""}</span>`).join("") : "";
   };
-  $("#latChart").innerHTML = lineChart(rows, vis.map(([t, i]) => ["l" + t.id, t.name, latColor(i)]), v => v.toFixed(0), {onTip}, rng)
+  $("#latChart").innerHTML = lineChart(rows, vis.map(([t, i]) => ["l" + t.id, t.name, latColor(i)]), v => v.toFixed(0), {onTip, gaps}, rng)
     + `<div class="lgd">${vis.map(([t, i]) => `<span><i style="background:${latColor(i)}"></i>${esc(t.name)}</span>`).join("")}</div>`;
   $("#lossChart").innerHTML = lossMax > 0
-    ? lineChart(rows, vis.map(([t, i]) => ["p" + t.id, t.name, latColor(i)]), v => v.toFixed(0) + "%", {max: lossMax > 50 ? 100 : niceMax(lossMax * 1.1)}, rng)
+    ? lineChart(rows, vis.map(([t, i]) => ["p" + t.id, t.name, latColor(i)]), v => v.toFixed(0) + "%", {gaps, max: lossMax > 50 ? 100 : niceMax(lossMax * 1.1)}, rng)
     : `<p class="hint" style="padding:16px 0;text-align:center">${lossMax == null ? "暂无有效发包记录，无法统计丢包率" : "所选时间范围内没有丢包"}</p>`;
 }
 
@@ -3712,6 +3798,18 @@ function renderGroupMgr() {
     GEDIT = GROUPS[+b.dataset.edit]; renderGroupMgr();
   });
 }
+function memberChanges(item, inputs) {
+  const members = new Set(item.servers || []);
+  let changed = !item.id;
+  for (const input of inputs) {
+    const id = +input.value;
+    if (input.checked === members.has(id)) continue;
+    changed = true;
+    if (input.checked) members.add(id); else members.delete(id);
+  }
+  // 新版后端允许仅改名。混合升级期间，旧版会将缺失的 servers 视为空列表。
+  return changed || !META.db_revision ? {servers:[...members]} : {};
+}
 function renderGroupForm(el, g) {
   const sel = new Set(g.servers || []);
   el.innerHTML = `<div class="card"><h3>${g.id ? "编辑分组" : "新建分组"}</h3>
@@ -3743,7 +3841,7 @@ function renderGroupForm(el, g) {
     renderList();
   }
   const bindAction = bindSaveForm("#grpForm", "#grpErr", async () => {
-    const body = {name: f.name.value, servers: [...f.querySelectorAll("#grpSrv input:checked")].map(i => +i.value)};
+    const body = {name: f.name.value, ...memberChanges(g, f.querySelectorAll("#grpSrv input"))};
     await api(g.id ? `/api/groups/${g.id}` : "/api/groups", {method: g.id ? "PUT" : "POST", body: JSON.stringify(body)});
     await saved("已保存分组");
   });
@@ -3933,7 +4031,7 @@ function renderLatForm(el, t) {
   }
   const bindAction = bindSaveForm("#latForm", "#latErr", async () => {
     const body = {name: f.name.value, kind: f.kind.value, host: f.host.value.trim(), port: f.port.disabled ? 0 : +f.port.value,
-                  interval: +f.interval.value, servers: [...f.querySelectorAll("#latSrv input:checked")].map(i => +i.value)};
+                  interval: +f.interval.value, ...memberChanges(t, f.querySelectorAll("#latSrv input"))};
     await api(t.id ? `/api/latency/${t.id}` : "/api/latency", {method: t.id ? "PUT" : "POST", body: JSON.stringify(body)});
     await saved("已保存");
   });
@@ -3950,15 +4048,15 @@ function openRange() {
   const presets = [["近 7 天", () => lastDays(7)], ["近 30 天", () => lastDays(30)], ["本月", () => monthRange(0)],
                    ["上月", () => monthRange(-1)], ["近 90 天", () => lastDays(90)]];
   GRANGE = GRANGE || monthRange(0);
+  const g = curGroup(), members = g && new Set(g.servers);
   openSheet(`${panelTop("区间统计")}
     <div class="card" style="margin-top:16px">${rangePicker(GRANGE, presets)}
-      <p class="hint">统计${curGroup() ? `“${esc(curGroup().name)}”分组里` : "所有"}服务器在这段时间内的流量，按整天计算，含开始和结束两天。${curGroup() ? "要看全部服务器，先在首页切到“全部”。" : ""}</p></div>
+      <p class="hint">统计${g ? `“${esc(g.name)}”分组里` : "所有"}服务器在这段时间内的流量，按整天计算，含开始和结束两天。${g ? "按打开窗口时的分组成员统计。分组变动后请重新打开。" : ""}</p></div>
     <div id="gResult"></div>`);
   bindRangePicker(presets, GRANGE, "#gResult", "/api/range", (r, d) => {
     GRANGE = r;
-    const g = curGroup();
-    if (g) {   // 只算当前分组
-      d.servers = d.servers.filter(x => g.servers.includes(x.id));
+    if (members) {
+      d.servers = d.servers.filter(x => members.has(x.id));
       d.rx = d.servers.reduce((a, x) => a + x.rx, 0); d.tx = d.servers.reduce((a, x) => a + x.tx, 0);
     }
     const sorted = [...d.servers].sort((a, b) => (b.rx + b.tx) - (a.rx + a.tx));
@@ -4328,23 +4426,31 @@ function openSettings() {
   file.onchange = () => { syncRestoreControls(); $("#restoreErr").textContent = ""; };
   btn.onclick = async () => {
     const f = file.files[0], seq = detailSeq; if (restoring || !f) return;
-    if (settingsWrite) {
+    if (settingsWrite || pendingWrites || latWrites.size || orderSaving || groupSaving) {
       $("#restoreErr").textContent = "正在保存设置，请在保存完成后再还原。";
       return;
     }
     if (!confirm(`用“${f.name}”替换当前面板的所有数据？`)) return;
     restoring = true; syncRestoreControls(); $("#restoreErr").textContent = "";
+    $("#panel").inert = true;
     try {
       const r = await fetch("/api/restore", {method: "POST", credentials: "same-origin",
-        headers: {"Content-Type": "application/octet-stream", "X-VT-Request": "1"}, body: f});
-      const j = await r.json().catch(() => ({}));
-      if (r.status === 401) return showLogin();
-      if (!r.ok) throw new Error(j.error || r.statusText);
+        headers: requestHeaders(true, "application/octet-stream"), body: f});
+      const j = await readReply(r, "/api/restore", true);
       const result = `已还原 ${j.servers} 台服务器、${j.cycles} 个周期、${j.hourly} 条小时明细。<br>还原前的数据库已保存为 ${esc(j.safety_copy)}。`;
       toast("已还原备份"); file.value = "";
+      // 还原可能复用旧数据库的节点编号，不能让旧表单、缓存或迟到的响应继续生效。
+      invalidateDetail(); ++refreshSeq; ++groupRevision;
+      CUR = null; SERVERS = []; GROUPS = []; GROUP = 0;
+      GEDIT = LATM.data = LATM.editing = LAT.data = null;
+      LAT.hidden.clear();
+      $("#list").textContent = ""; $("#groupBar").textContent = "";
+      $("#panel").inert = false;
+      setPanel(panelTop("还原完成") + '<p id="restoreResult"></p>');
+      $("#restoreResult").innerHTML = result;
       try {
         await showMain();
-        if (seq === detailSeq) {
+        if (!$("#mainView").hidden) {
           openSettings();
           $("#restoreResult").innerHTML = result;
         }
@@ -4352,6 +4458,7 @@ function openSettings() {
     } catch (e) {
       if (seq === detailSeq) $("#restoreErr").textContent = e.message;
     } finally {
+      $("#panel").inert = false;
       restoring = false; syncRestoreControls();
     }
   };
@@ -4390,15 +4497,18 @@ function startLive() {
   clearInterval(timer);
   timer = setInterval(liveTick, Math.max(1, META.interval || 3) * 1000);
 }
-let groupsAt = 0;
+let groupsAt = 0, detailTick = null;
 async function liveTick() {
-  if (document.hidden || ticking || $("#mainView").hidden) return;
+  if (document.hidden || restoring || ticking || $("#mainView").hidden) return;
   ticking = true;
   try {
-    // 分组可能在别的设备上改过，每分钟同步一次
-    if (Date.now() - groupsAt > 60000) { groupsAt = Date.now(); await loadGroups(); }
+    // 分组、详情的慢请求不占用首页轮询。每个详情页同时只允许一次后台刷新。
+    if (Date.now() - groupsAt > 60000) { groupsAt = Date.now(); loadGroups().catch(()=>{}); }
     await refresh(true);
-    if (CUR && $("#sheet").classList.contains("open")) await updateDetailHead();
+    if (CUR && $("#sheet").classList.contains("open") && detailTick !== detailSeq) {
+      const seq = detailTick = detailSeq;
+      updateDetailHead().catch(()=>{}).finally(()=>{ if (detailTick === seq) detailTick = null; });
+    }
   } catch (e) {} finally { ticking = false; }
 }
 document.addEventListener("visibilitychange", () => { if (!document.hidden) liveTick(); });
@@ -4419,7 +4529,7 @@ $("#loginForm").onsubmit = async e => {
   try {
     await api("/api/login", {method: "POST", body: JSON.stringify({password: e.target.password.value})});
     e.target.reset(); $("#loginErr").textContent = "";
-    showMain();
+    await showMain();
   } catch (err) { $("#loginErr").textContent = err.message; }
 };
 initAtlas();

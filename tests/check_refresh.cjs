@@ -753,3 +753,132 @@ test("延迟管理重开后等旧写入完成再读取，不显示旧提示",{ti
   assert.equal(run("LATM.data.status"),"fresh");
   assert.notEqual(get("#toast").textContent,"已保存");
 });
+
+test("详情刷新卡住不影响首页，关闭后继续每一轮刷新",{timeout:2000},async()=>{
+  const {run,get,queue}=setup();
+  run(main.slice(main.indexOf("function startLive()"),main.indexOf('document.addEventListener("visibilitychange"')));
+  get("#sheet").classList.contains=()=>true;
+  run('let ticking=false, calls=0; groupsAt=Date.now(); CUR=1; refresh=async()=>{calls++}; updateDetailHead=()=>api("/pending")');
+  await run("liveTick()");
+  await run("liveTick()");
+  assert.equal(queue.length,1);
+  assert.equal(run("calls"),2);
+  run("closeSheet()");
+  for(let i=0;i<30;i++) await run("liveTick()");
+  assert.equal(run("calls"),33);
+  assert.equal(queue.length,1);
+  queue.shift().resolve({});
+});
+
+test("详情切换会取消旧读取，写请求携带数据库版本，维护页与空响应不能冒充成功",async()=>{
+  const {ctx,run,queue}=setup();
+  ctx.AbortController=AbortController;
+  ctx.fetch=ctx.fakeApi;
+  run(main.slice(main.indexOf("async function api("),main.indexOf("const GiB =")));
+  const read=run('META.db_revision="old"; api("/api/servers/1/metrics?range=live")');
+  const pending=queue.shift();
+  assert.equal(pending.options.signal.aborted,false);
+  run("invalidateDetail()");
+  assert.equal(pending.options.signal.aborted,true);
+  pending.reject(new Error("aborted"));
+  await assert.rejects(read,/aborted/);
+  for (const path of ["/api/servers","/api/settings","/api/servers/1/token"]) {
+    for (const text of ["<html>maintenance</html>",'{}','{"ok":true}']) {
+      const save=run('api("'+path+'",{method:"POST"})');
+      const request=queue.shift();
+      assert.equal(request.options.headers["X-VT-Revision"],"old");
+      request.resolve(new Response(text,{status:200}));
+      await assert.rejects(save,/无法确认/);
+    }
+  }
+  assert.equal(run("pendingWrites"),0);
+});
+
+test("还原期间禁止打开旧节点或关闭，成功后淘汰旧表单和同编号服务器",async()=>{
+  const {run,get,queue}=settingsPage();
+  run('META.db_revision="old";SERVERS=[{id:1,name:"A"}]; GROUPS=[{id:1,servers:[1]}]; showMain=async()=>{META={db_revision:"new"}}');
+  const oldSubmit=get("#nameForm").onsubmit;
+  get("#restoreFile").files=[{name:"backup.db"}];
+  const restoring=get("#restoreBtn").onclick();
+  assert.equal(queue[0].options.headers["X-VT-Revision"],"old");
+  assert.equal(get("#panel").inert,true);
+  await run('closeSheet();openDetail(1,"settings")');
+  assert.equal(queue.length,1);
+  queue.shift().resolve(new Response(JSON.stringify({servers:1,cycles:2,hourly:3,safety_copy:"before.db"})));
+  await restoring;
+  await oldSubmit(submitEvent);
+  assert.equal(queue.length,0);
+  assert.equal(run("SERVERS.length + GROUPS.length"),0);
+  assert.equal(run("META.db_revision"),"new");
+  assert.equal(get("#panel").inert,false);
+  assert.match(get("#restoreResult").innerHTML,/before\.db/);
+});
+
+test("分组和探测目标只改名不重写成员，列表不完整时保留未显示成员",async()=>{
+  for (const group of [true,false]) {
+    const {run,get,queue}=setup();
+    const f=get(group?"#grpForm":"#latForm");
+    Object.assign(f,{name:{value:"new"},host:{value:"example.test"},kind:{value:"icmp"},port:{},interval:{value:"60"}});
+    let inputs=[];
+    f.querySelectorAll=selector=>selector.endsWith("Srv input") ? inputs : [];
+    run(group?'GEDIT={id:1,servers:[1,2]};renderGroupForm(document.querySelector("#grpMgr"),GEDIT)':
+      'LATM.data={intervals:[60]};LATM.editing={id:1,servers:[1,2]};renderLatForm(document.querySelector("#latMgr"),LATM.editing)');
+    const check=async (visible,expected)=>{
+      inputs=visible;
+      const pending=f.onsubmit(submitEvent), req=queue.shift();
+      assert.deepEqual(JSON.parse(req.options.body).servers,expected);
+      req.reject(Error("retry")); await pending;
+    };
+    await check([],[1,2]); // 兼容升级过程中仍在运行的旧服务
+    run('META.db_revision="current"');
+    await check([],undefined);
+    const a={value:"1",checked:true},b={value:"2",checked:false};
+    await check([a],undefined);
+    a.checked=false;
+    await check([a],[2]);
+    await check([a,b],[]);
+  }
+});
+
+test("清空已有周期起算日明确提交 null",async()=>{
+  const {ctx,run,queue,form}=serverEditor();
+  ctx.FormData=class extends Map {constructor(){super([["anchor",""]]);}};
+  run('tabSettings({id:1,anchor:"2026-10-12",notify_offline:true},()=>true)');
+  const pending=form.onsubmit(submitEvent), req=queue.shift();
+  assert.deepEqual(JSON.parse(req.options.body),{anchor:null});
+  req.reject(Error("stop")); await pending;
+});
+
+test("区间统计不因分组在查询途中消失而扩大到全站",async()=>{
+  const {run,get,queue}=setup();
+  run('GROUP=7;GROUPS=[{name:"A组",id:7,servers:[1]}];openRange();GROUPS=[];GROUP=0');
+  queue.shift().resolve({servers:[{id:1,name:"A",rx:100,tx:0},{id:2,name:"B",rx:900,tx:0}],rx:1000,tx:0});
+  await nextTurn();
+  assert.match(get("#gResult").innerHTML,/分组下行.*?100 B/);
+  assert.doesNotMatch(get("#gResult").innerHTML,/data-id="2"/);
+});
+
+test("双栈地址过期后详情和搜索都不使用旧兼容地址，旧接口仍可使用",()=>{
+  const {run,get}=setup();
+  get("#search").value="192.0.2.1";
+  run('const s={id:1,ip:"192.0.2.1",ip4:"",ip6:"",cycle:{used:0}};SERVERS=[s];renderCards()');
+  assert.doesNotMatch(run("monitorInfo(s)"),/192\.0\.2\.1/);
+  assert.doesNotMatch(get("#list").innerHTML,/data-id="1"/);
+  run("delete s.ip4;delete s.ip6;renderCards()");
+  assert.match(run("monitorInfo(s)"),/192\.0\.2\.1/);
+  assert.match(get("#list").innerHTML,/data-id="1"/);
+});
+
+test("监控详情不跨缺口填色，孤立点可见，允许 300 秒上报和 7 天大桶",()=>{
+  const {run}=setup();
+  const chart=(times,range="1h")=>run("lineChart("+JSON.stringify(times.map(ts=>({ts,cpu:10})))+
+    ',[["cpu","CPU","red"]],String,{area:true},"'+range+'")');
+  const gap=chart([0,1800]);
+  assert.doesNotMatch(gap,/opacity="\.12"/);
+  assert.equal((gap.match(/h\.1/g)||[]).length,2);
+  assert.match(chart([10]),/h\.1/);
+  assert.match(chart([0,2520],"7d"),/opacity="\.12"/);
+  run("META.idle_interval=300");
+  assert.match(chart([0,300]),/opacity="\.12"/);
+  assert.match(chart([10,310],"live"),/opacity="\.12"/);
+});

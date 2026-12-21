@@ -27,11 +27,39 @@ class AgentIntegrationTests(unittest.TestCase):
                    **{k: str(v) for k, v in values.items()})
         lines = subprocess.check_output(shell, input=commands.encode(), env=env, timeout=10)
         for line in lines.decode().splitlines():
-            stream, count, down, up, last, samples = line.split()
+            stream, count, down, up, last, samples, *times = line.split()
             rows = json.loads(samples)
             self.assertEqual((len(rows), rows[-1][0]), (int(count), int(last)))
             self.assertLessEqual(max(int(down), int(up)), vt.MAX_DELTA)
-            yield dict(stream=stream, rx=int(down), tx=int(up), samples=rows, sys={"cpu": None})
+            frame = dict(stream=stream, rx=int(down), tx=int(up), samples=rows, sys={"cpu": None})
+            if times:
+                frame["elapsed_cs"] = json.loads(times[0])
+                self.assertEqual(len(frame["elapsed_cs"]), len(rows))
+            yield frame
+
+    def test_centisecond_clock_and_replay(self):
+        """100 Mbps 恒定流量，2.99 秒和 3.01 秒不能取整到 2 秒和 4 秒。"""
+        frames = list(self.shell_batches("""
+ifc=eth0
+date() { echo "$((start+dt/100))"; }
+read_counters() { echo "$((dt*125000)) 0"; }
+read_sample_meta() { cur_cs=$((10000+dt)) cur_idx=5; }
+for dt in 0 299 600; do
+  sample_network
+  queue_sample
+  prepare_batch
+  echo "$stream $batch"
+done
+""", start=T))
+        self.assertEqual(frames[-1]["elapsed_cs"], [0, 299, 301])
+        for frame in frames:
+            now = frame["samples"][-1][2]
+            self.report(now, **frame)
+            if now > T:
+                summary = self.summary(now)
+                self.assertEqual(summary["peak_rx"], 12500000)
+                self.assertEqual(summary["rate_rx"], 12500000)
+        self.assertEqual(summary["total"]["rx"], 75000000)
 
     def batches(self, start, end, rx, tx):
         return self.shell_batches("""
@@ -59,6 +87,7 @@ exit 1
 ifc=eth0 s_ifc=eth0 last_rx=0 last_tx=0 sample_at=$start
 date() { echo "$now"; }
 read_counters() { echo "$(((now-start)*10)) 0"; }
+read_sample_meta() { cur_cs=0 cur_idx=0; }
 sleep() { echo "$1"; }
 frame() { sample_network; queue_sample; prepare_batch; echo "$stream $batch"; }
 now=$((start+INTERVAL))

@@ -46,6 +46,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import partial
 from datetime import date, datetime, timedelta, timezone
 from http.cookies import SimpleCookie
@@ -171,6 +172,17 @@ except Exception:
     TZ = timezone(timedelta(hours=8))
 
 DB_LOCK = threading.Lock()
+WRITE_REVISION = ContextVar("write_revision", default=None)
+
+
+class StaleRevision(Exception):
+    """还原前打开的页面不能再按旧编号修改节点。"""
+
+
+def check_revision(conn):
+    expected = WRITE_REVISION.get()
+    if expected is not None and expected != (get_setting(conn, "db_revision") or "initial"):
+        raise StaleRevision("面板数据已还原，请刷新页面后重新操作。")
 
 
 # ---------------------------------------------------------------- 数据库
@@ -181,6 +193,8 @@ def txn(after_commit=()):
     with DB_LOCK:
         conn = db()
         try:
+            # 在持锁、真正使用数据库时核对，覆盖请求上传期间发生还原的情况。
+            check_revision(conn)
             yield conn
             conn.commit()
         except BaseException:
@@ -880,7 +894,9 @@ def check_alert(conn, srv, cyc, after_commit):
     level = max([lv for lv in ALERT_LEVELS if pct >= lv], default=0)
     if level > cyc["alert_level"]:
         conn.execute("UPDATE cycles SET alert_level=? WHERE id=?", (level, cyc["id"]))
-        message = (f"⚠️ {srv['name']} 本周期流量已用 {pct:.1f}%\n"
+        period = (f"已结周期（{fmt_time(cyc['start_ts'])} 至 {fmt_time(cyc['end_ts'])}）补报后"
+                  if cyc["closed"] else "本周期")
+        message = (f"⚠️ {srv['name']} {period}流量已用 {pct:.1f}%\n"
                    f"已用 {fmt_bytes(used)} / 额度 {q:g} GB")
         after_commit.append(partial(tg_send, message))
 
@@ -1084,14 +1100,18 @@ def report_samples(conn, sid, body, now, rx, tx):
         raise ValueError("invalid stream")
     if not isinstance(rows, list) or not 1 <= len(rows) <= 128:
         raise ValueError("invalid samples")
+    # 额外时长只用于测速。旧版或精度信息不完整时沿用各行的整秒时间戳。
+    elapsed_cs = body.get("elapsed_cs")
+    if not isinstance(elapsed_cs, list) or len(elapsed_cs) != len(rows):
+        elapsed_cs = None
     cursor = conn.execute("SELECT seq,legacy_lat FROM report_cursor WHERE server_id=? AND stream=?", (sid, stream)).fetchone()
     last = cursor["seq"] if cursor else 0
     result = []
     peak_rx = peak_tx = None
-    measured_rx = measured_tx = elapsed = 0
+    measured_rx = measured_tx = total_cs = 0
     previous = 0
     total_rx = total_tx = 0
-    for row in rows:
+    for i, row in enumerate(rows):
         if not isinstance(row, list) or len(row) != 5 or any(type(v) is not int for v in row):
             raise ValueError("invalid sample")
         seq, start, end, down, up = row
@@ -1102,16 +1122,21 @@ def report_samples(conn, sid, body, now, rx, tx):
         total_tx += up
         if seq <= last:
             continue
+        cs = elapsed_cs[i] if elapsed_cs else 0
         if not now - HOURLY_KEEP_DAYS * 86400 <= end <= now + 300:
             start = end = now
-        # 峰值和平均速率都用原始时长。无有效时长的流量仍入账，不混入其他样本的速率。
+            cs = 0
+        # 测速按单调时钟的百分秒，避免 2.99 秒、3.01 秒被算成 2 秒、4 秒。
+        # 分摊账单仍用原始日历时间；无有效时长的流量入账但不混入其他样本的速率。
         duration = end - start
-        if 0 < duration <= 3600:
+        if type(cs) is not int or not 0 < cs <= 360000:
+            cs = duration * 100
+        if 0 < cs <= 360000:
             measured_rx += down
             measured_tx += up
-            elapsed += duration
-            peak_rx = max(peak_rx or 0, down / duration)
-            peak_tx = max(peak_tx or 0, up / duration)
+            total_cs += cs
+            peak_rx = max(peak_rx or 0, down * 100 / cs)
+            peak_tx = max(peak_tx or 0, up * 100 / cs)
         # 只有按小时、周期分摊时才限制截止时间。
         end = min(end, now)
         # 长期停机时没有中间采样，无法可靠拆分，按采样结束时刻入账。
@@ -1123,7 +1148,7 @@ def report_samples(conn, sid, body, now, rx, tx):
     if result:
         conn.execute("""INSERT INTO report_cursor(server_id,stream,seq) VALUES(?,?,?)
                         ON CONFLICT(server_id,stream) DO UPDATE SET seq=excluded.seq""", (sid, stream, previous))
-    return result, (peak_rx, peak_tx), (measured_rx, measured_tx, elapsed), cursor
+    return result, (peak_rx, peak_tx), (measured_rx, measured_tx, total_cs / 100), cursor
 
 
 def offset_change(lo, hi):
@@ -1151,7 +1176,7 @@ def hour_slice(start, end):
     return hour, stop
 
 
-def credit_traffic(conn, srv, current, sample):
+def credit_traffic(conn, srv, current, sample, touched):
     """按本地小时和实际周期切分，按秒估算边界两侧的份额，整数余量留给最后一段。"""
     start, end, rx, tx = sample
     sid = srv["id"]
@@ -1172,6 +1197,7 @@ def credit_traffic(conn, srv, current, sample):
                         ON CONFLICT(server_id,ts) DO UPDATE SET rx=rx+excluded.rx, tx=tx+excluded.tx""",
                      (sid, hour, down, up))
         conn.execute("UPDATE cycles SET rx=rx+?, tx=tx+? WHERE id=?", (down, up, cycle["id"]))
+        touched.add(cycle["id"])
         if stop >= end:
             break
         start, rx, tx = stop, rx - down, tx - up
@@ -1207,8 +1233,9 @@ def handle_report(token, body, ip=""):
         record_latency(conn, srv["id"], body, now, cursor)
         if samples:
             cyc = ensure_cycle(conn, srv, now)
+            touched = set()
             for sample in samples:
-                credit_traffic(conn, srv, cyc, sample)
+                credit_traffic(conn, srv, cyc, sample, touched)
         if srv["alive_state"] != "online":
             conn.execute("UPDATE servers SET alive_state='online' WHERE id=?", (srv["id"],))
             if srv["alive_state"] == "offline" and srv["notify_offline"] and OFFLINE_NOTIFY:
@@ -1225,7 +1252,11 @@ def handle_report(token, body, ip=""):
             if info:
                 conn.execute("UPDATE servers SET sysinfo=? WHERE id=?", (json.dumps(info, ensure_ascii=False), srv["id"]))
         if not samples:
-            conn.execute("UPDATE servers SET last_seen=?, last_interval=? WHERE id=?", (now, interval, srv["id"]))
+            # 重发可刷新心跳，但不能延长旧测速的有效期。重启后若没有测速时间则等待新样本。
+            measured_at = LAST_REPORT.get(srv["id"])
+            valid = (measured_at is not None and now - measured_at <= offline_after(srv["last_interval"]))
+            conn.execute("UPDATE servers SET last_seen=?, last_interval=?, rate_valid=? WHERE id=?",
+                         (now, interval, srv["rate_valid"] if valid else 0, srv["id"]))
             return 200, {"ok": True, "interval": interval, "probes": probes_for(conn, srv["id"])}
         rx, tx, elapsed = measured
         t = time.time()
@@ -1268,8 +1299,10 @@ def handle_report(token, body, ip=""):
                      "rx_rate": rr if elapsed else None, "tx_rate": rt if elapsed else None,
                      "tcp": sysd["tcp"], "udp": sysd["udp"], "procs": sysd["procs"]}
         after_commit.append(partial(publish_sample, srv["id"], t, point))
-        cyc = conn.execute("SELECT * FROM cycles WHERE id=?", (cyc["id"],)).fetchone()
-        check_alert(conn, srv, cyc, after_commit)
+        # 同批可能跨周期，按最终用量逐周期检查，通知仍在事务提交后发送。
+        for cycle_id in sorted(touched):
+            cyc = conn.execute("SELECT * FROM cycles WHERE id=?", (cycle_id,)).fetchone()
+            check_alert(conn, srv, cyc, after_commit)
         probes = probes_for(conn, srv["id"])
     # Agent 按 interval 调整上报间隔，按 probes 更新延迟探测任务
     return 200, {"ok": True, "interval": interval, "probes": probes}
@@ -1292,12 +1325,14 @@ def valid_probe_host(h):
         return bool(HOSTNAME_RE.match(h))
 
 
-def clean_latency_input(b):
+def clean_latency_input(b, *, restoring=False):
     for k in ("name", "kind", "host", "port", "interval"):
         if isinstance(b.get(k), (dict, list)):
             raise ValueError(f"字段 {k} 格式错误")
     name = re.sub(r"[\x00-\x1f]", "", str(b.get("name") or "")).strip()
     host = str(b.get("host") or "").strip().strip("[]").lower()
+    if "%" in host and not restoring:
+        raise ValueError("暂不支持带接口标识的 IPv6 地址，请使用无作用域后缀的地址或域名")
     if not valid_probe_host(host):
         raise ValueError("目标须为 IP 或域名，例如 1.1.1.1、2606:4700::1111、example.com")
     # 未填别名时会保存完整域名。编辑或还原时不能将其当作自定义别名截断。
@@ -1383,7 +1418,9 @@ def probes_for(conn, sid):
     """下发给 Agent 的探测任务：id,类型,主机,端口,间隔;…（只含安全字符，Agent 不用解析 JSON）"""
     rows = conn.execute("""SELECT t.id, t.kind, t.host, t.port, t.interval FROM latency_tasks t
                            JOIN latency_targets g ON g.task_id=t.id WHERE g.server_id=? ORDER BY t.id""", (sid,)).fetchall()
-    return ";".join(f"{r[0]},{r[1]},{r[2]},{r[3]},{r[4]}" for r in rows if valid_probe_host(r[2]))
+    # 已保存的带作用域 IPv6 地址保留历史，但不能让它影响同批其他任务。
+    return ";".join(f"{r[0]},{r[1]},{r[2]},{r[3]},{r[4]}" for r in rows
+                    if valid_probe_host(r[2]) and "%" not in r[2])
 
 
 def legacy_latency(conn, sid, body, cursor, items):
@@ -1586,8 +1623,14 @@ def server_summary(conn, srv, now):
                                 COALESCE(SUM(rx),0) mrx, COALESCE(SUM(tx),0) mtx
                          FROM traffic_hourly WHERE server_id=? AND ts BETWEEN ? AND ?""",
                       (t0, t0, srv["id"], m0, now)).fetchone()
-    online = now - srv["last_seen"] <= offline_after(srv["last_interval"])
-    measured = online and srv["rate_valid"]
+    limit = offline_after(srv["last_interval"])
+    online = now - srv["last_seen"] <= limit
+    measured = online and srv["rate_valid"] and now - LAST_REPORT.get(srv["id"], srv["last_seen"]) <= limit
+    ip4 = srv["ip4"] if now - srv["ip4_at"] <= IP_FRESH else ""
+    ip6 = srv["ip6"] if now - srv["ip6_at"] <= IP_FRESH else ""
+    # 兼容字段也遵循双栈地址的过期规则，早期数据库没有分协议时间戳时按上报时间判断。
+    legacy_ip = not (srv["ip4_at"] or srv["ip6_at"]) and now - srv["last_seen"] <= IP_FRESH
+    ip = srv["public_ip"] if legacy_ip or srv["public_ip"] in (ip4, ip6) else ""
     return {
         "id": srv["id"], "name": srv["name"], "note": srv["note"], "notify_offline": bool(srv["notify_offline"]),
         "quota_gb": srv["quota_gb"], "billing": srv["billing"], "expires_on": srv["expires_on"],
@@ -1597,13 +1640,12 @@ def server_summary(conn, srv, now):
         "rate_rx": srv["rate_rx"] if measured else None, "rate_tx": srv["rate_tx"] if measured else None,
         "peak_rx": srv["peak_rx"], "peak_tx": srv["peak_tx"],
         "iface": srv["iface"], "hostname": srv["hostname"],
-        "ip": srv["public_ip"], "country": srv["country"] or srv["geo_country"],
+        "ip": ip, "country": srv["country"] or srv["geo_country"],
         "agent_ver": srv["agent_ver"],
         # 上报过、且版本号和面板固定的不一致（旧版不带版本号）就提示更新
         "agent_outdated": bool(srv["last_seen"] and AGENT_PIN and AGENT_PIN["agent_ver"]
                                and srv["agent_ver"] != AGENT_PIN["agent_ver"]),
-        "ip4": srv["ip4"] if now - srv["ip4_at"] <= IP_FRESH else "",
-        "ip6": srv["ip6"] if now - srv["ip6_at"] <= IP_FRESH else "",
+        "ip4": ip4, "ip6": ip6,
         "country_manual": srv["country"], "country_auto": srv["geo_country"],
         "sys": _loads(srv["metrics"]), "info": _loads(srv["sysinfo"]),
         "today": {"rx": td["rx"], "tx": td["tx"]},
@@ -1671,6 +1713,12 @@ def _parse_day(v):
     return d
 
 
+def check_hourly_retention(start_d, now):
+    earliest = datetime.fromtimestamp(now, TZ).date() - timedelta(days=HOURLY_KEEP_DAYS - 1)
+    if start_d < earliest:
+        raise ValueError(f"查询包含已过期的明细，请从 {earliest.isoformat()} 起查询。更早的用量请查看历史周期。")
+
+
 def parse_range(qs, now):
     """start/end 为 YYYY-MM-DD（含首尾两天）；没给时用 days 往回推"""
     if qs.get("start") and qs.get("end"):
@@ -1680,6 +1728,7 @@ def parse_range(qs, now):
             raise ValueError("结束日期不能早于开始日期")
         if (end_d - start_d).days + 1 > MAX_RANGE_DAYS:
             raise ValueError(f"区间最长 {MAX_RANGE_DAYS} 天")
+        check_hourly_retention(start_d, now)
         return start_d, end_d
     days = max(1, min(int(qs.get("days", ["30"])[0]), MAX_RANGE_DAYS))
     end_d = datetime.fromtimestamp(now, TZ).date()
@@ -1717,8 +1766,10 @@ def daily_stats(conn, sid, start_d, end_d):
     return out
 
 
-def hourly_stats(conn, sid, day_str):
+def hourly_stats(conn, sid, day_str, now=None):
     d = _parse_day(day_str)
+    if now is not None:
+        check_hourly_retention(d, now)
     t0 = local_midnight(d)
     t1 = local_midnight(d + timedelta(days=1))
     rows = conn.execute("SELECT ts, rx, tx FROM traffic_hourly WHERE server_id=? AND ts>=? AND ts<?",
@@ -2068,7 +2119,7 @@ def normalize_restored(conn):
     # 延迟监测：任务字段按正常新增时的规则校验，不合格的任务连同数据删除
     for r in conn.execute("SELECT * FROM latency_tasks").fetchall():
         try:
-            f, _ = clean_latency_input({k: r[k] for k in ("name", "kind", "host", "port", "interval")})
+            f, _ = clean_latency_input({k: r[k] for k in ("name", "kind", "host", "port", "interval")}, restoring=True)
         except (ValueError, TypeError):
             conn.execute("DELETE FROM latency_tasks WHERE id=?", (r["id"],))
             continue
@@ -2099,6 +2150,34 @@ def prune_safety_copies():
             pass
 
 
+def reconcile_probe_ids(stage, live):
+    """Agent 的离线队列不随面板还原。不能把它仍在使用的编号分配给不同目标。"""
+    def last_id(conn):
+        row = conn.execute("SELECT seq FROM sqlite_sequence WHERE name='latency_tasks'").fetchone()
+        return row[0] if row else 0
+
+    # 本机还原保留两份库的高水位（包括已删除任务）。迁移到空面板时，
+    # 另选一个编号起点，避开快照导出后旧面板可能分配的连续编号。
+    live_max = last_id(live)
+    floor = max(last_id(stage), live_max)
+    if not live_max:
+        floor = max(floor, 10_000_000 + secrets.randbelow(490_000_000))
+    if not stage.execute("UPDATE sqlite_sequence SET seq=? WHERE name='latency_tasks'", (floor,)).rowcount:
+        stage.execute("INSERT INTO sqlite_sequence(name,seq) VALUES('latency_tasks',?)", (floor,))
+
+    query = "SELECT id,kind,host,port FROM latency_tasks"
+    running = {r[0]: tuple(r[1:]) for r in live.execute(query)}
+    for tid, kind, host, port in stage.execute(query).fetchall():
+        if tid not in running or running[tid] == (kind, host, port):
+            continue
+        # 只重编号冲突项，连同它在备份内的分配和历史一起迁移。
+        new_id = stage.execute("""INSERT INTO latency_tasks(name,kind,host,port,interval,sort,created_at)
+            SELECT name,kind,host,port,interval,sort,created_at FROM latency_tasks WHERE id=?""", (tid,)).lastrowid
+        stage.execute("UPDATE latency_targets SET task_id=? WHERE task_id=?", (new_id, tid))
+        stage.execute("UPDATE latency_minute SET task_id=? WHERE task_id=?", (new_id, tid))
+        stage.execute("DELETE FROM latency_tasks WHERE id=?", (tid,))
+
+
 def restore_backup(upload_path):
     """先在独立库处理整个备份，最后才用 SQLite 的单次备份事务替换当前库。"""
     stats = validate_backup(upload_path)
@@ -2120,6 +2199,7 @@ def restore_backup(upload_path):
                 stage.execute("PRAGMA foreign_keys=ON")
                 live = db()
                 try:
+                    check_revision(live)
                     keep = {k: get_setting(live, k) for k in SECURITY_SETTINGS}
                 finally:
                     live.close()
@@ -2132,6 +2212,7 @@ def restore_backup(upload_path):
                 # 只保留可以从备份恢复的普通设置；密码、会话密钥、登录白名单沿用当前面板
                 ph = ",".join("?" * len(RESTORABLE_SETTINGS))
                 stage.execute(f"DELETE FROM settings WHERE k NOT IN ({ph})", RESTORABLE_SETTINGS)
+                set_setting(stage, "db_revision", secrets.token_hex(16))
                 keep["secret"] = SECRET
                 for k, v in keep.items():
                     if v is not None:
@@ -2139,6 +2220,11 @@ def restore_backup(upload_path):
                 left = stage.execute("SELECT COUNT(*) FROM sqlite_master WHERE type IN ('trigger','view')").fetchone()[0]
                 if left:
                     raise RuntimeError("还原后仍有触发器或视图")
+                live = db()
+                try:
+                    reconcile_probe_ids(stage, live)
+                finally:
+                    live.close()
                 stage.commit()
                 if stage.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
                     raise ValueError("还原后的数据库完整性检查未通过")
@@ -2481,7 +2567,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(404, {"error": "not found"})
             if not self.authed():
                 return self.send_json(401, {"error": "未登录"})
-            return self.api(method, path, qs)
+            if method == "GET":
+                return self.api(method, path, qs)
+            token = WRITE_REVISION.set(self.headers.get("X-VT-Revision", "initial"))
+            try:
+                return self.api(method, path, qs)
+            finally:
+                WRITE_REVISION.reset(token)
+        except StaleRevision as e:
+            return self.send_json(409, {"error": str(e)})
         except ValueError as e:
             return self.send_json(400, {"error": str(e)})
         except Exception as e:
@@ -2573,7 +2667,8 @@ class Handler(BaseHTTPRequestHandler):
                     return 200, {"ok": True}
                 name, ids = clean_group_input(body)
                 conn.execute("UPDATE server_groups SET name=? WHERE id=?", (name, gid))
-                set_group_members(conn, gid, ids)
+                if "servers" in body:
+                    set_group_members(conn, gid, ids)
             return 200, {"ok": True}
         return 404, {"error": "not found"}
 
@@ -2634,13 +2729,17 @@ class Handler(BaseHTTPRequestHandler):
                 values = (f["name"], f["kind"], f["host"], f["port"], f["interval"])
                 if (old["kind"], old["host"], old["port"]) != values[1:4]:
                     # 换目标分配新 ID。旧 Agent 尚未拿到新配置时发回的积压数据会被忽略。
+                    if "servers" not in body:
+                        ids = [r[0] for r in conn.execute("SELECT server_id FROM latency_targets WHERE task_id=?", (tid,))]
                     conn.execute("DELETE FROM latency_tasks WHERE id=?", (tid,))
                     tid = conn.execute("INSERT INTO latency_tasks(name,kind,host,port,interval,sort,created_at) "
                                        "VALUES(?,?,?,?,?,?,?)", (*values, old["sort"], now)).lastrowid
+                    set_task_servers(conn, tid, ids)
                 else:
                     conn.execute("UPDATE latency_tasks SET name=?,kind=?,host=?,port=?,interval=? WHERE id=?",
                                  (*values, tid))
-                set_task_servers(conn, tid, ids)
+                    if "servers" in body:
+                        set_task_servers(conn, tid, ids)
             return 200, {"ok": True, "id": tid}
         return 404, {"error": "not found"}
 
@@ -2710,11 +2809,15 @@ class Handler(BaseHTTPRequestHandler):
             set_password(new)
             return self.send_json(200, {"ok": True}, {"Set-Cookie": self.session_cookie()})
         if path == "/api/meta" and method == "GET":
-            return self.send_json(200, {"tz": TZ_NAME, "now": now, "base_url": self.base_url(),
+            with txn() as conn:
+                revision = get_setting(conn, "db_revision") or "initial"
+                name = get_site_name_conn(conn)
+                theme = get_setting(conn, "theme")
+            return self.send_json(200, {"tz": TZ_NAME, "now": now, "base_url": self.base_url(), "db_revision": revision,
                                         "telegram": bool(TG_TOKEN and TG_CHAT),
                                         "session_days": SESSION_TTL // 86400,
                                         "interval": REPORT_INTERVAL, "idle_interval": IDLE_INTERVAL,
-                                        "site_name": get_site_name(), "theme": get_theme(), "agent": AGENT_PIN, **self.notify_meta()})
+                                        "site_name": name, "theme": theme if theme in THEMES else "dark", "agent": AGENT_PIN, **self.notify_meta()})
         if path == "/api/settings" and method == "POST":
             save_settings(self.read_json())
             return self.send_json(200, {"ok": True, "interval": REPORT_INTERVAL, "idle_interval": IDLE_INTERVAL,
@@ -2810,7 +2913,7 @@ class Handler(BaseHTTPRequestHandler):
                 return 200, metrics_series(conn, sid, qs.get("range", ["live"])[0], now)
             if sub == "hourly" and method == "GET":
                 day = qs.get("date", [datetime.fromtimestamp(now, TZ).date().isoformat()])[0]
-                return 200, hourly_stats(conn, sid, day)
+                return 200, hourly_stats(conn, sid, day, now)
             if sub == "cycles" and method == "GET":
                 ensure_cycle(conn, srv, now)
                 rows = conn.execute("SELECT * FROM cycles WHERE server_id=? ORDER BY start_ts DESC, id DESC",

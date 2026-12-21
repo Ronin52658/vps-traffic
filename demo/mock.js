@@ -384,7 +384,7 @@ const keepLogin = on => { try { on ? localStorage.setItem(LS_KEY, String(Date.no
     const gm = path.match(/^\/api\/groups\/(\d+)$/);
     if (gm) {
       const i = GR.findIndex(g => g.id === +gm[1]); if (i < 0) return R(404, {error: "分组不存在"});
-      if (method === "DELETE") GR.splice(i, 1); else { GR[i].name = String(body.name || "").trim() || GR[i].name; GR[i].servers = body.servers || []; }
+      if (method === "DELETE") GR.splice(i, 1); else { GR[i].name = String(body.name || "").trim() || GR[i].name; GR[i].servers = body.servers ?? GR[i].servers; }
       return R(200, {ok: true});
     }
     // ---- 延迟监测（演示数据：按任务和时间生成的稳定伪随机曲线）
@@ -402,7 +402,7 @@ const keepLogin = on => { try { on ? localStorage.setItem(LS_KEY, String(Date.no
     if (lm) {
       const i = LT.findIndex(t => t.id === +lm[1]); if (i < 0) return R(404, {error: "测试目标不存在"});
       if (method === "DELETE") LT.splice(i, 1);
-      else Object.assign(LT[i], {name: body.name || body.host, kind: body.kind, host: body.host, port: body.kind === "tcp" ? +body.port : 0, interval: +body.interval, servers: body.servers});
+      else Object.assign(LT[i], {name: body.name || body.host, kind: body.kind, host: body.host, port: body.kind === "tcp" ? +body.port : 0, interval: +body.interval, servers: body.servers ?? LT[i].servers});
       return R(200, {ok: true});
     }
     const m = path.match(/^\/api\/servers\/(\d+)(?:\/(daily|hourly|cycles|reset|token|metrics|latency))?$/);
@@ -413,6 +413,7 @@ const keepLogin = on => { try { on ? localStorage.setItem(LS_KEY, String(Date.no
     if (!sub && method === "PUT") {
       const c = curCycle(s, now);
       Object.assign(s, clean(body, true));
+      if (body.anchor === null) s.anchor = iso(s.created_at);
       setGroups(s.id, body.groups);
       c.end = nextB(s, now); c.quota_gb = s.quota_gb; c.billing = s.billing;
       return R(200, {ok: true});
