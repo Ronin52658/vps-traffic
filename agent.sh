@@ -30,8 +30,9 @@ detect_iface() {
   # 没有 ip 命令（精简系统/容器）时，直接读内核路由表找默认路由网卡
   [ -z "$i" ] && i=$(awk 'NR>1 && $2=="00000000" && $8=="00000000"{print $1; exit}' /proc/net/route 2>/dev/null)
   [ -z "$i" ] && i=$(awk '$1=="00000000000000000000000000000000" && $2=="00" && $10!="lo"{print $10; exit}' /proc/net/ipv6_route 2>/dev/null)
-  # 仍然找不到：取流量最大的非 lo 网卡（不再取第一张，第一张常是 ifb0、docker0 之类的虚拟网卡）
-  [ -z "$i" ] && i=$(awk 'NR>2{l=$0; sub(/^[ \t]+/,"",l); p=index(l,":"); n=substr(l,1,p-1); split(substr(l,p+1),f," ");
+  # 短暂无默认路由时保留上次仍可读的网卡，避免切到历史累计更大的虚拟网卡。
+  [ -z "$i" ] && i=$(awk -v prev="$s_ifc" 'NR>2{l=$0; sub(/^[ \t]+/,"",l); p=index(l,":"); n=substr(l,1,p-1); split(substr(l,p+1),f," ");
+    if(n==prev && n!="lo" && f[1]~/^[0-9]+$/ && f[9]~/^[0-9]+$/){b=n; exit}
     if(n!="lo" && f[1]+f[9]>=best){best=f[1]+f[9]; b=n}} END{print b}' /proc/net/dev)
   echo "$i"
 }
@@ -311,29 +312,52 @@ prober() {
 # 选出这次要上报的延迟结果（最多 300 条，设到 lat_files）；积压超过 2000 条时丢掉最旧的
 lat_pick() {
   n=$(ls "$LAT_DIR" | grep -c '^[0-9]*\.[0-9]*$')
+  lat_pending=0
+  if [ "$n" -gt 300 ]; then lat_pending=1; fi
   [ "$n" -gt 2000 ] && ls "$LAT_DIR" | grep '^[0-9]*\.[0-9]*$' | sort -n | head -n $((n - 2000)) | (cd "$LAT_DIR" && xargs rm -f)
   lat_files=$(ls "$LAT_DIR" | grep '^[0-9]*\.[0-9]*$' | sort -n | head -n 300)
 }
 
 lat_json() {
   [ -n "$lat_files" ] || return
-  printf ',"lat":['
-  first=1
-  for f in $lat_files; do
-    # 只带格式正确的结果；坏的那条丢掉，免得整条上报一直失败、流量也一直送不出去
-    line=$(cat "$LAT_DIR/$f" 2>/dev/null)
-    case "$line" in
-      \[*\]) ;;
-      *) continue ;;
-    esac
-    printf '%s' "$line" | grep -Eq '^\[[0-9]{1,9},[0-9]{1,4},-?[0-9]{1,4}(,[0-9]{1,6}(\.[0-9]{1,6})?){3}\]$' || continue
-    # 文件名中的完成秒在重发时不变，包括升级前已排队的六字段结果。
-    stamp=${f%%.*}
-    case "$stamp" in ""|0*|*[!0-9]*) continue ;; esac
-    [ $first = 1 ] || printf ','
-    printf '%s,%s]' "${line%?}" "$stamp"; first=0
-  done
-  printf ']'
+  # 一次 awk 处理整批。只上传单行、合法的 JSON 数字，坏项随成功确认一起移除。
+  printf '%s\n' $lat_files | LAT_DIR="$LAT_DIR" awk '
+    function integer(v,n) { return length(v)<=n && v~/^(0|[1-9][0-9]*)$/ }
+    function decimal(v, a) {
+      if (v !~ /^(0|[1-9][0-9]*)(\.[0-9]+)?$/) return 0
+      split(v,a,/[.]/)
+      return length(a[1])<=6 && length(a[2])<=6
+    }
+    BEGIN { printf ",\"lat\":[" }
+    /^[1-9][0-9]*\.[1-9][0-9]*$/ {
+      split($0,parts,/[.]/)
+      if (length(parts[1])>12) next
+      path=ENVIRON["LAT_DIR"] "/" $0
+      ok=((getline line < path)==1 && (getline extra < path)==0)
+      close(path)
+      if (!ok || line !~ /^\[.*\]$/ || split(substr(line,2,length(line)-2),v,",")!=6) next
+      if (!integer(v[1],9) || v[1]!=parts[2] || !integer(v[2],4) || !(integer(v[3],4) || v[3]~/^-1$/)) next
+      if (!decimal(v[4]) || !decimal(v[5]) || !decimal(v[6])) next
+      printf "%s%s,%s]", sep,substr(line,1,length(line)-1),parts[1]
+      sep=","
+    }
+    END { print "]" }'
+}
+
+# 单个不支持的目标（如带作用域的 IPv6）不影响同一响应中的其他合法任务。
+parse_probes() {
+  printf '%s\n' "$1" | awk '
+    match($0, /"probes"[[:space:]]*:[[:space:]]*"[^"]*"/) {
+      value=substr($0,RSTART,RLENGTH-1)
+      sub(/^"probes"[[:space:]]*:[[:space:]]*"/,"",value)
+      n=split(value,items,";")
+      for (i=1; i<=n; i++) {
+        if (items[i] !~ /^[0-9]+,(icmp|tcp),[A-Za-z0-9.:][A-Za-z0-9.:-]*,[0-9]+,[0-9]+$/) continue
+        printf "%s%s",sep,items[i]; sep=";"
+      }
+      found=1
+    }
+    END { if (!found) exit 1 }'
 }
 
 # 开机标识只保存在本地，用于区分整机重启和仅重启 Agent。
@@ -343,9 +367,9 @@ if [ -r /proc/sys/kernel/random/boot_id ] && read -r boot_id < /proc/sys/kernel/
 fi
 
 # 状态头与待确认样本一起原子替换。第 4、5 列旧版为待发字节，采用队列后
-# 均为 0。用第 4 列存开机标识，保留流标识、序号和时间在原来的位置。
+# 均为 0。第 4 列存开机标识，第 5 列存网卡索引及采样时的开机百分秒。
 state_header() {
-  printf '%s %s %s %s 0 %s %s %s\n' "$ifc" "$last_rx" "$last_tx" "${boot_marker:-0}" "$stream" "$seq" "$sample_at"
+  printf '%s %s %s %s net:%s:%s %s %s %s\n' "$ifc" "$last_rx" "$last_tx" "${boot_marker:-0}" "$last_idx" "$last_cs" "$stream" "$seq" "$sample_at"
 }
 
 queue_sample() {
@@ -355,36 +379,39 @@ queue_sample() {
     if [ "$have_queue" = 1 ]; then
       # 已经可能发出的前 128 条保持不变。长时间断网时，仅合并尚未发送的同一分钟样本。
       awk 'NR==1 {next}
-        NF!=5 || /[^0-9 ]/ {next}
+        (NF!=5 && NF!=6) || /[^0-9 ]/ {next}
         NR<=129 {print; next}
-        function flush() {if (n) printf "%s %s %s %.0f %.0f\n", n,a,b,r,t}
+        function flush() {if (n) printf "%s %s %s %.0f %.0f%s\n", n,a,b,r,t,(cs>0?" " cs:"")}
         # 超限样本原样保留，避免 awk 对大整数取整；轮到队首时再由 shell 拆分。
         $4>54975581388800 || $5>54975581388800 {flush(); n=0; print; next}
         # 完整区间 [a, $3) 必须在同一分钟内，不能把跨小时或午夜的样本混入下一分钟。
         {if (n && b>a && $3>$2 && int(a/60)==int(($3-1)/60) && $2==b && r+$4<54975581388800 && t+$5<54975581388800) {
-           b=$3; r+=$4; t+=$5; n=$1
-         } else {flush(); n=$1; a=$2; b=$3; r=$4; t=$5}}
+           b=$3; r+=$4; t+=$5; n=$1; cs=(cs>0 && $6>0 ? cs+$6 : 0)
+         } else {flush(); n=$1; a=$2; b=$3; r=$4; t=$5; cs=$6+0}}
         END {flush()}' "$STATE" || return 1
     fi
-    printf '%s %s %s %s %s\n' "$seq" "$sample_start" "$sample_at" "$d_rx" "$d_tx" || return 1
+    printf '%s %s %s %s %s%s\n' "$seq" "$sample_start" "$sample_at" "$d_rx" "$d_tx" "${sample_cs:+ $sample_cs}" || return 1
   } > "$STATE.tmp" && mv "$STATE.tmp" "$STATE" || return 1
   have_queue=1
 }
 
 pick_samples() {
-  # 上限与面板单次上报限制一致。保留 rx/tx 合计，旧版面板可以继续读取。
+  # 保留原五字段样本。仅在有高精度时长时另附 elapsed_cs，缺失项补 0。
   awk 'NR==1 {next}
     {if (n>=128 || r+$4>54975581388800 || t+$5>54975581388800) exit
      list=list (n?",":"") "[" $1 "," $2 "," $3 "," $4 "," $5 "]"
+     cs=($6>0 && $6<=360000 ? $6+0 : 0)
+     if (cs) timed=1
+     times=times (n?",":"") cs
      r+=$4; t+=$5; last=$1; n++}
-    END {if (!n) exit 1; printf "%d %.0f %.0f %s [%s]\n",n,r,t,last,list}' "$STATE"
+    END {if (!n) exit 1; printf "%d %.0f %.0f %s [%s]%s\n",n,r,t,last,list,(timed?" [" times "]":"")}' "$STATE"
 }
 
 # Agent 长期停机可能积累单条超过 50 TiB 的样本，旧队列也可能已经卡在这里。
 # 只在无法发送队首时拆一条。第一段沿用原序号，余量追加到队尾，不改动其余样本。
 split_head() {
   {
-    read -r header && read -r head_id begin end down up_bytes
+    read -r header && read -r head_id begin end down up_bytes span_cs
   } < "$STATE" || return 1
   for value in "$head_id" "$begin" "$end"; do num_ok "$value" || return 1; done
   counter_ok "$down" && counter_ok "$up_bytes" || return 1
@@ -393,12 +420,19 @@ split_head() {
   if [ "$up_bytes" -gt "$peak" ]; then peak=$up_bytes; fi
   [ "$peak" -gt "$limit" ] || return 1
   span=$((end - begin))
+  first_cs="" rest_cs=""
   if [ "$span" -gt 0 ] && [ "$span" -le 3600 ] && [ "$peak" -le $((limit * span)) ]; then
     # 有效时段按比例取可容纳的完整秒数。乘积不超过 50 TiB × 3600，避免浮点舍入。
     seconds=$((limit * span / peak))
     cut=$((begin + seconds))
     first_down=$((down * seconds / span))
     first_up=$((up_bytes * seconds / span))
+    if num_ok "$span_cs" && [ "$span_cs" -le 360000 ]; then
+      part_cs=$((span_cs * seconds / span))
+      if [ "$part_cs" -gt 0 ] && [ "$part_cs" -lt "$span_cs" ]; then
+        first_cs=" $part_cs" rest_cs=" $((span_cs-part_cs))"
+      fi
+    fi
   else
     # 超长、时间无效或单秒就超限：按截止点入账，不能伪造测速时长。
     begin=$end cut=$end first_down=$down first_up=$up_bytes
@@ -408,9 +442,9 @@ split_head() {
   seq=$((seq + 1))
   {
     state_header &&
-    printf '%s %s %s %s %s\n' "$head_id" "$begin" "$cut" "$first_down" "$first_up" &&
+    printf '%s %s %s %s %s%s\n' "$head_id" "$begin" "$cut" "$first_down" "$first_up" "$first_cs" &&
     tail -n +3 "$STATE" &&
-    printf '%s %s %s %s %s\n' "$seq" "$cut" "$end" "$((down-first_down))" "$((up_bytes-first_up))"
+    printf '%s %s %s %s %s%s\n' "$seq" "$cut" "$end" "$((down-first_down))" "$((up_bytes-first_up))" "$rest_cs"
   } > "$STATE.tmp" && mv "$STATE.tmp" "$STATE"
 }
 
@@ -418,21 +452,45 @@ prepare_batch() {
   batch=$(pick_samples) || { split_head && batch=$(pick_samples); }
 }
 
+# /proc/uptime 的小数部分固定为两位。避免 shell 把 08、09 解析为八进制数。
+read_sample_meta() {
+  cur_cs=0 cur_idx=0
+  if [ -r /proc/uptime ] && read -r stamp _ < /proc/uptime; then
+    case "$stamp" in
+      *.[0-9][0-9])
+        whole=${stamp%.*}
+        if num_ok "$whole"; then cur_cs=$((whole * 100 + 1${stamp#*.} - 100)); fi ;;
+    esac
+  fi
+  if [ -r "/sys/class/net/$ifc/ifindex" ] && read -r idx < "/sys/class/net/$ifc/ifindex" && num_ok "$idx"; then
+    cur_idx=$idx
+  fi
+}
+
 # 只在读到有效计数后更新网卡基准，避免短暂探测失败时丢掉同一张网卡的增量。
 sample_network() {
   set -- $(read_counters "$ifc")
   [ "$#" -eq 2 ] && counter_ok "$1" && counter_ok "$2" || return 1
+  read_sample_meta
+  sample_cs=""
   sample_start=$sample_at
   sample_at=$(date +%s)
   if [ -z "$last_rx" ] || [ "$s_ifc" != "$ifc" ]; then
     # 新网卡的首个样本没有可比较的基准，不能记为有效零速率。
     d_rx=0 d_tx=0 sample_start=$sample_at
+  elif [ "$cur_idx" -gt 0 ] && [ "$last_idx" -gt 0 ] && [ "$cur_idx" != "$last_idx" ]; then
+    # 同名网卡重建后两个方向都从零计数，无法得知实际测速时长。
+    d_rx=$1 d_tx=$2 sample_start=$sample_at
   else
-    # 计数器变小代表重开机或网卡重建，直接以当前值为增量。
     if [ "$1" -ge "$last_rx" ]; then d_rx=$(($1 - last_rx)); else d_rx=$1; fi
     if [ "$2" -ge "$last_tx" ]; then d_tx=$(($2 - last_tx)); else d_tx=$2; fi
+    if [ "$1" -lt "$last_rx" ] || [ "$2" -lt "$last_tx" ]; then
+      sample_start=$sample_at
+    elif [ "$sample_start" -gt 0 ] && [ "$last_cs" -gt 0 ] && [ "$cur_cs" -gt "$last_cs" ] && [ $((cur_cs-last_cs)) -le 360000 ]; then
+      sample_cs=$((cur_cs-last_cs))
+    fi
   fi
-  s_ifc=$ifc last_rx=$1 last_tx=$2
+  s_ifc=$ifc last_rx=$1 last_tx=$2 last_idx=$cur_idx last_cs=$cur_cs
   d_rx=$((pend_rx + d_rx)) d_tx=$((pend_tx + d_tx))
   pend_rx=0 pend_tx=0
   [ "$sample_start" -gt 0 ] || sample_start=$sample_at
@@ -453,15 +511,23 @@ counter_ok() {
   [ ${#1} -le 18 ] || { [ ${#1} -eq 19 ] && [ "$1" -ge 0 ] 2>/dev/null && [ "$1" -le 9223372036854775807 ] 2>/dev/null; }
 }
 s_ifc="" last_rx="" last_tx="" pend_rx=0 pend_tx=0 stream="" seq=0 sample_at=0 have_queue=0
+last_idx=0 last_cs=0 sample_cs=""
 if [ -f "$STATE" ]; then
   read -r s_ifc last_rx last_tx pend_rx pend_tx stream seq sample_at < "$STATE"
 fi
+case "$pend_tx" in
+  net:*:*)
+    meta=${pend_tx#net:}
+    last_idx=${meta%%:*} last_cs=${meta#*:}
+    num_ok "$last_idx" && num_ok "$last_cs" || { last_idx=0; last_cs=0; }
+    pend_tx=0 ;;
+esac
 counter_ok "$last_rx" && counter_ok "$last_tx" || { last_rx=""; last_tx=""; }
 case "$pend_rx" in
   boot:*)
     # 同一网卡在新一次开机后从零计数，首笔没有可靠测速时长，不能虚报峰值。
     if [ "${boot_marker:-0}" != 0 ] && [ "$pend_rx" != "$boot_marker" ]; then
-      last_rx=0 last_tx=0 sample_at=0
+      last_rx=0 last_tx=0 sample_at=0 last_idx=0 last_cs=0
     fi
     pend_rx=0 ;;
 esac
@@ -491,6 +557,11 @@ wait_interval() {
     sleep 15
     return
   fi
+  # 空闲间隔较长、一次无法发完探测结果时，成功确认后提前继续清理积压。
+  if [ -n "$2" ] && [ "${lat_pending:-0}" = 1 ] && [ "$INTERVAL" -gt 3 ]; then
+    sleep 3
+    return
+  fi
   if [ -n "$1" ] && [ -n "$2" ]; then
     remaining=$(awk -v start="$1" -v end="$2" -v period="$INTERVAL" 'BEGIN {
       elapsed = end - start
@@ -509,9 +580,10 @@ while :; do
   if sample_network; then
     queue_sample || { echo "无法保存待上报流量" >&2; exit 1; }
     prepare_batch || { echo "无法读取待上报流量" >&2; exit 1; }
-    read -r sent_count sent_rx sent_tx sent_last samples <<EOF
+    read -r sent_count sent_rx sent_tx sent_last samples times <<EOF
 $batch
 EOF
+    if [ -n "$times" ]; then times=",\"elapsed_cs\":$times"; fi
     build_sys
     # 静态信息随正常上报重试，不额外采集或探测 IP。每三次尝试留一次不带静态信息，
     # 防止系统名称等字段编码异常导致面板一直拒绝流量上报。
@@ -523,7 +595,7 @@ EOF
     lat=$(lat_json)
     send_info=$info
     if [ "$info_fails" -ge 2 ]; then send_info=""; info_fails=0; fi
-    body=$(printf '{"rx":%s,"tx":%s,"stream":"%s","samples":%s,"iface":"%s","hostname":"%s","agent":"%s","sys":%s%s%s}' "$sent_rx" "$sent_tx" "$stream" "$samples" "$(clean "$ifc")" "$HOST" "$VER" "$sys" "$send_info" "$lat")
+    body=$(printf '{"rx":%s,"tx":%s,"stream":"%s","samples":%s%s,"iface":"%s","hostname":"%s","agent":"%s","sys":%s%s%s}' "$sent_rx" "$sent_tx" "$stream" "$samples" "$times" "$(clean "$ifc")" "$HOST" "$VER" "$sys" "$send_info" "$lat")
     if resp=$(post "$body") && printf '%s' "$resp" | grep -Eq '"ok":[[:space:]]*true'; then
       mount_ack=$mount_at
       info="" info_fails=0
@@ -531,10 +603,9 @@ EOF
       [ -n "$lat_files" ] && (cd "$LAT_DIR" && rm -f $lat_files)
       lat_files=""
       # 更新延迟探测目标（只接受安全字符；面板没带这个字段时保持不变）
-      case "$resp" in *'"probes"'*)
-        p=$(printf '%s' "$resp" | sed -n 's/.*"probes": *"\([A-Za-z0-9.:,;-]*\)".*/\1/p')
-        [ "$p" = "$(cat "$PROBES" 2>/dev/null)" ] || printf '%s' "$p" > "$PROBES" ;;
-      esac
+      if p=$(parse_probes "$resp") && [ "$p" != "$(cat "$PROBES" 2>/dev/null)" ]; then
+        printf '%s' "$p" > "$PROBES.tmp" && mv "$PROBES.tmp" "$PROBES"
+      fi
       # 跟随面板“设置”里的刷新间隔（只接受 1–300 秒）
       n=$(printf '%s' "$resp" | sed -n 's/.*"interval": *\([0-9][0-9]*\).*/\1/p')
       if [ -n "$n" ] && [ "$n" -ge 1 ] && [ "$n" -le 300 ]; then INTERVAL=$n; fi

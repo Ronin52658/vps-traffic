@@ -3,7 +3,7 @@
 set -e
 tmp=$(mktemp -d)
 STATE="$tmp/state"
-trap 'rm -f "$STATE" "$STATE.tmp" "$tmp/functions" "$tmp/uptime"; rmdir "$tmp"' EXIT
+trap 'rm -f "$STATE" "$STATE.tmp" "$tmp/functions" "$tmp/uptime" "$tmp/meta" "$tmp/ifindex" "$tmp/route" "$tmp/ipv6_route" "$tmp/dev"; rmdir "$tmp"' EXIT
 sed -n '/^state_header() {/,/^HOST=/ { /^HOST=/!p; }' agent.sh > "$tmp/functions"
 . "$tmp/functions"
 ifc=eth0 last_rx=100 last_tx=5 sample_start=100 sample_at=101 d_rx=100 d_tx=5
@@ -76,11 +76,63 @@ sample_start=3603 sample_at=3604 d_rx=1 d_tx=1
 queue_sample
 [ "$(sed -n '130p' "$STATE")" = '129 3599 3601 1000 0' ]
 [ "$(sed -n '131p' "$STATE")" = '131 3601 3603 5 3' ]
+# 压缩保留百分秒，缺测和旧格式按原规则处理，拆包前后时长之和不变。
+(
+  { state_header; awk 'BEGIN{for(i=1;i<=128;i++) print i,i-1,i,1,1}'; echo '129 130 132 2 1 299'; echo '130 132 136 3 2 301'; } > "$STATE"
+  seq=130 sample_start=136 sample_at=139 sample_cs=302
+  queue_sample
+  [ "$(sed -n '130p' "$STATE")" = '130 130 136 5 3 600' ]
+  [ "$(sed -n '131p' "$STATE")" = '131 136 139 1 1 302' ]
+  { state_header; echo '1 3598 3602 109951162777600 19 403'; } > "$STATE"
+  seq=1
+  prepare_batch
+  [ "$batch" = "1 $limit 9 1 [[1,3598,3600,$limit,9]] [201]" ]
+  sent_count=1 sent_last=1
+  ack_samples
+  [ "$(pick_samples)" = "1 $limit 10 2 [[2,3600,3602,$limit,10]] [202]" ]
+)
 echo "PASS queue"
+
+# 模拟 /proc 与 /sys，验证同名重建、服务重启、网卡自动选择和百分秒时间戳。
+sed -n '/^detect_iface() {/,/^}/p; /^read_sample_meta() {/,/^}/p' agent.sh |
+  sed 's|/proc/net/|"$tmp"/|g; s|/proc/uptime|"$tmp/uptime"|g; s|/sys/class/net/$ifc/ifindex|$tmp/ifindex|g' > "$tmp/meta"
+(
+  : > "$tmp/route"; : > "$tmp/ipv6_route"
+  printf 'header\nheader\n ens5: 1000 0 0 0 0 0 0 0 500\ndocker0: 10000 0 0 0 0 0 0 0 20000\n' > "$tmp/dev"
+  ip() { echo "$route"; }
+  route="" s_ifc=ens5
+  . "$tmp/meta"
+  [ "$(detect_iface)" = ens5 ]
+  s_ifc=missing
+  [ "$(detect_iface)" = docker0 ]
+  route="default dev ens6"
+  [ "$(detect_iface)" = ens6 ]
+  date() { echo "$clock"; }
+  read_counters() { echo "$counters"; }
+  ifc=eth0 last_rx="" have_queue=0 seq=0
+  echo 5 > "$tmp/ifindex"
+  echo "120.08 0" > "$tmp/uptime"
+  clock=100 counters="100000 4000"
+  sample_network; queue_sample
+  . "$tmp/functions"
+  . "$tmp/meta"
+  [ "$last_idx $last_cs" = '5 12008' ]
+  echo 7 > "$tmp/ifindex"
+  echo "123.09 0" > "$tmp/uptime"
+  clock=103 counters="3000 6000"
+  sample_network; queue_sample
+  [ "$d_rx $d_tx $sample_start $sample_cs" = '3000 6000 103 ' ]
+  echo "126.08 0" > "$tmp/uptime"
+  clock=106 counters="3500 6500"
+  sample_network; queue_sample
+  [ "$(pick_samples)" = '3 3500 6500 3 [[1,100,100,0,0],[2,103,103,3000,6000],[3,103,106,500,500]] [0,0,299]' ]
+)
+echo "PASS automatic interface, ifindex and clock"
 
 # 临时失去自动路由，不应重置网卡的最后一次有效计数。
 date() { echo "$clock"; }
 read_counters() { [ -n "$1" ] && echo "$counters"; }
+read_sample_meta() { cur_cs=0 cur_idx=0; }
 ifc=eth0 s_ifc=eth0 last_rx=100 last_tx=10 sample_at=100 pend_rx=0 pend_tx=0
 ifc="" clock=105 counters=""
 if sample_network; then exit 1; fi
@@ -107,12 +159,14 @@ echo "PASS interface"
   { state_header; echo '1 197 200 5 10'; } > "$STATE"
   boot_marker=boot:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb
   . "$tmp/functions"
+  read_sample_meta() { cur_cs=0 cur_idx=0; }
   clock=260 counters="150 7"
   sample_network
   [ "$d_rx $d_tx $sample_start" = "150 7 260" ]
   queue_sample
   # 同一次开机只重启服务，按增量记账。断网待发样本跨两次重启仍保留。
   . "$tmp/functions"
+  read_sample_meta() { cur_cs=0 cur_idx=0; }
   clock=263 counters="180 16"
   sample_network
   queue_sample
@@ -143,7 +197,7 @@ sample_cpu
 echo "PASS CPU"
 
 # 用实际主循环模拟首包丢失、第二次成功和后续常规上报，全程不联网。
-sed -n '/^wait_interval() {/,/^}/p' agent.sh > "$tmp/functions"
+sed -n '/^wait_interval() {/,/^}/p; /^parse_probes() {/,/^}/p; /^lat_pick() {/,/^}/p' agent.sh > "$tmp/functions"
 . "$tmp/functions"
 (
   INTERVAL=3
@@ -160,6 +214,18 @@ sed -n '/^wait_interval() {/,/^}/p' agent.sh > "$tmp/functions"
   [ "$(wait_interval 120.90 121.30)" = 299.60 ]
   [ "$(wait_interval 120.90 422.50)" = 300 ]
   [ "$(wait_interval 120.90 0)" = 300 ]
+  ls() { awk -v count="$pending" 'BEGIN{for(i=1;i<=count;i++) print 1796054400+i ".1"}'; }
+  LAT_DIR=$tmp pending=500
+  lat_pick
+  [ "$(wait_interval 120.90 121.30)" = 3 ]
+  [ "$(wait_interval 120.90 '')" = 15 ]
+  set -- $lat_files
+  [ "$#" -eq 300 ]
+  pending=$((pending-$#))
+  lat_pick
+  set -- $lat_files
+  [ "$#" -eq 200 ]
+  [ "$(wait_interval 120.90 121.30)" = 299.60 ]
   INTERVAL=10
   sleep() { case "$1" in *.*) return 1;; esac; echo "$1"; }
   [ "$(wait_interval 120.90 121.30)" = 10 ]
@@ -172,7 +238,7 @@ check_info() (
   stream=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
   sample_network() { round=$((round+1)); echo '100.50 0' > "$tmp/uptime"; }
   queue_sample() { :; }
-  prepare_batch() { batch="1 0 0 1 [[1,1,2,0,0]]"; }
+  prepare_batch() { batch="1 0 0 1 [[1,1,2,0,0]] [101]"; }
   build_sys() { up=$((round*INTERVAL)); sys='{}'; mount_at=""; }
   info_json() { echo '{"os":"sample"}'; }
   lat_pick() { lat_files=""; }
@@ -198,6 +264,7 @@ check_info() (
 for failures in 1 2; do
   check_info "$failures" 3 3
   [ "$(wc -l < "$STATE" | tr -d ' ')" = 3 ]
+  [ "$(grep -Fc '"samples":[[1,1,2,0,0]],"elapsed_cs":[101],"iface"' "$STATE")" = 3 ]
   [ "$(grep -c '"os":"sample"' "$STATE")" = 2 ]
   sed -n '2p' "$STATE" | grep -q '"os":"sample"'
 done

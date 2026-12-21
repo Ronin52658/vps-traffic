@@ -3,8 +3,8 @@
 set -eu
 export LC_ALL=C
 tmp=$(mktemp -d)
-trap 'rm -f "$tmp/functions" "$tmp/1796054400.7" "$tmp/probes" "$tmp/runs"; rmdir "$tmp"' EXIT
-sed -n '/^probe_icmp() {/,/^}/p; /^lat_json() {/,/^}/p' agent.sh > "$tmp/functions"
+trap 'rm -f "$tmp/functions" "$tmp/1796054400.7" "$tmp/1796054401.8" "$tmp/probes" "$tmp/runs"; rmdir "$tmp"' EXIT
+sed -n '/^probe_icmp() {/,/^}/p; /^lat_json() {/,/^}/p; /^parse_probes() {/,/^}/p' agent.sh > "$tmp/functions"
 . "$tmp/functions"
 TMO=""
 ping() {
@@ -28,6 +28,17 @@ echo '[7,5,5,18.000,20.000,30.000]' > "$LAT_DIR/$lat_files"
 first=$(lat_json)
 [ "$first" = ',"lat":[[7,5,5,18.000,20.000,30.000,1796054400]]' ]
 [ "$(lat_json)" = "$first" ]
+lat_files="1796054401.8 1796054400.7"
+for bad in '[8,5,5,18.000,020.000,30.000]' '[8,05,5,1,2,3]' '[8,5,-01,0,0,0]' '[8,5,5,1,2,3]
+[8,5,5,0,0,0]'; do
+  printf '%s\n' "$bad" > "$LAT_DIR/1796054401.8"
+  [ "$(lat_json)" = "$first" ]
+done
+echo '[8,0,-1,0,0,0]' > "$LAT_DIR/1796054401.8"
+[ "$(lat_json)" = ',"lat":[[8,0,-1,0,0,0,1796054401],[7,5,5,18.000,20.000,30.000,1796054400]]' ]
+if parse_probes '{"ok":true}'; then exit 1; fi
+[ "$(parse_probes '{"probes": ""}')" = "" ]
+[ "$(parse_probes '{"probes": "1,icmp,example.invalid,0,60;2,icmp,fe80::1%eth0,0,60;3,tcp,2001:db8::1,443,30"}')" = '1,icmp,example.invalid,0,60;3,tcp,2001:db8::1,443,30' ]
 
 # 启动后系统校时回拨一小时，应立即恢复探测并按新基准计时。
 sed -n '/^prober() {/,/^}/p' agent.sh > "$tmp/functions"
