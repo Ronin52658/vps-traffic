@@ -1568,8 +1568,9 @@ def attach_card_metrics(conn, servers, now):
                     history.append([round(p["rx_rate"], 2), round(p["tx_rate"], 2)])
             history.reverse()
 
-    # 先选各节点排序靠前的三个目标，再按 (server_id, task_id, ts) 主键读取最近 15 分钟。
-    # 左连接保留尚未探测的目标，供首页区分未配置、待测和丢包。
+    # 每个目标按主键定位不晚于当前时间的最后一分钟。若它早于曲线起点，
+    # 整个区间也只会读到这一行，无需扫描全部历史。左连接保留从未探测的目标。
+    chart_start = now - 900
     rows = conn.execute("""
         WITH targets AS (
             SELECT g.server_id, t.id, t.name, t.interval,
@@ -1579,15 +1580,20 @@ def attach_card_metrics(conn, servers, now):
         )
         SELECT t.*, m.ts, m.sent, m.lost, m.rtt_sum, m.rtt_n, m.err
         FROM targets t LEFT JOIN latency_minute m
-          ON m.server_id=t.server_id AND m.task_id=t.id AND m.ts BETWEEN ? AND ?
-        WHERE t.pos<=3 ORDER BY t.server_id,t.pos,m.ts
-    """, (now - 900, now))
+          ON m.server_id=t.server_id AND m.task_id=t.id AND m.ts BETWEEN (
+              SELECT MIN(p.ts, :chart_start) FROM latency_minute p
+              WHERE p.server_id=t.server_id AND p.task_id=t.id AND p.ts<=:now
+              ORDER BY p.ts DESC LIMIT 1
+          ) AND :now
+        WHERE t.pos<=3 ORDER BY t.server_id,t.pos,m.ts DESC
+    """, {"chart_start": chart_start, "now": now})
     for row in rows:
         s = by_id[row["server_id"]]
         latency = s["latency"]
         latency["count"] = row["total"]
         tasks = latency["tasks"]
-        if not tasks or tasks[-1]["id"] != row["id"]:
+        latest = not tasks or tasks[-1]["id"] != row["id"]
+        if latest:
             tasks.append({"id": row["id"], "name": row["name"], "last": None,
                           "last_loss": None, "error": False, "points": []})
         if row["ts"] is None:
@@ -1595,10 +1601,19 @@ def attach_card_metrics(conn, servers, now):
         task = tasks[-1]
         avg = round(row["rtt_sum"] / row["rtt_n"], 2) if row["rtt_n"] else None
         loss = round(100 * row["lost"] / row["sent"], 2) if row["sent"] else None
-        task["points"].append([row["ts"], avg, loss])
-        # 时间戳向下取整到分钟，额外留一分钟，过期数据只用于历史曲线。
-        if s["online"] and now - row["ts"] <= 2 * row["interval"] + 60:
-            task.update(last=avg, last_loss=loss, error=bool(row["err"] and not row["sent"]))
+        if row["ts"] >= chart_start:
+            task["points"].insert(0, [row["ts"], avg, loss])  # 还原曲线时间顺序，最多 16 点
+        if not latest or not s["online"]:
+            continue
+        # 与详情页一样只看最后一分钟，包括超时和探测错误。过期结果不参与实时均值。
+        age = now - row["ts"]
+        error = bool(row["err"] and not row["sent"])
+        if age <= 2 * row["interval"] + 60:
+            task.update(last=avg, last_loss=loss, error=error)
+        elif age <= LAT_RANGES["1h"]:
+            task["recent"] = {"last": avg, "last_loss": loss, "error": error, "age_min": age // 60}
+        else:
+            task["has_history"] = True
 
 
 def _loads(v):

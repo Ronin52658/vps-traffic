@@ -1073,7 +1073,7 @@ html .list:not(.compact) .res>div::before{display:none}
 .probe .icon{width:1.2em;height:1.2em}
 .probe strong{color:var(--ink)}
 .probe-head small{padding:1px 7px;border-radius:9px;background:color-mix(in srgb,currentColor 9%,transparent)}
-.probe .micro{margin-left:auto;width:26%;height:22px}
+.probe .micro{margin-left:auto;width:26%;height:22px;flex-shrink:1}
 .row .problem{color:var(--warn);background:color-mix(in srgb,var(--warn) 5%,var(--surface));border-color:color-mix(in srgb,var(--warn) 24%,transparent)}
 .row .probe:hover{border-color:currentColor}
 .targets{gap:4px}
@@ -1082,6 +1082,10 @@ html .list:not(.compact) .res>div::before{display:none}
 .target>span{margin-right:auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted)}
 .target em{font-style:normal;color:var(--danger)}
 .target b,.target em,.probe-head>*{flex-shrink:0;white-space:nowrap}
+.target .sample-age{font-size:11px;color:var(--muted);white-space:nowrap}
+.targets:has(.sample-age) .target:not(:only-child){flex:1 1 0;flex-wrap:wrap;gap:0;padding:2px 3px;border-radius:6px;justify-content:center}
+.targets:has(.sample-age) .target:not(:only-child):before{display:none}
+.targets:has(.sample-age) .target:not(:only-child)>:is(span,small){flex-basis:100%;text-align:center}
 .empty-probe span{font-size:.9em;margin-left:auto}
 .node-foot{justify-content:space-between;flex-wrap:wrap;border-top:1px solid var(--line);margin-top:7px;padding-top:4px;color:var(--muted);font-size:clamp(11px,2.7cqw,13px)}
 .node-foot button{color:inherit;min-height:24px}
@@ -1455,12 +1459,23 @@ function probeStrip(s) {
   if (!tasks.length) return `<button class="probe empty-probe" data-jump="targets">${icon}延迟探测<span>未配置探测目标</span></button>`;
   const active = t => s.online && !t.error && Number.isFinite(t.last);
   const loss = t => s.online && !t.error && Number.isFinite(t.last_loss) ? t.last_loss : null;
-  const label = t => !s.online ? "离线" : t.error ? "探测失败" : active(t) ? +t.last.toFixed(1)+" ms" : loss(t)===100 ? "超时" : "等待探测";
+  const label = t => !s.online ? "离线" : t.error ? "探测失败" : active(t) ? +t.last.toFixed(1)+" ms"
+    : loss(t)===100 ? "超时" : t.has_history ? "暂无新数据" : "等待探测";
   const avg = values => values.length ? +(values.reduce((a,b)=>a+b,0)/values.length).toFixed(1) : null;
-  const rtt = avg(tasks.filter(active).map(t=>t.last)), lost = avg(tasks.map(loss).filter(Number.isFinite));
+  // 只有所有目标都没有当前结果时，才单独汇总上次探测。旧丢包不用于当前告警。
+  const current = t => s.online && (t.error || active(t) || loss(t) != null);
+  const recent = t => s.online && !current(t) && t.recent;
+  const fresh = tasks.filter(current);
+  const previous = fresh.length ? [] : tasks.map(recent).filter(Boolean);
+  const summary = fresh.length ? fresh : previous.length ? previous : tasks;
+  const rtt = avg(summary.filter(active).map(t=>t.last)), lost = avg(fresh.map(loss).filter(Number.isFinite));
   const warn = tasks.some(t=>loss(t)>0 || s.online && t.error);
-  const chips = tasks.map(t=>`<span class="target" title="${esc(t.name)}"><span>${esc(t.name)}</span><b>${label(t)}</b>${loss(t)>0?`<em>·${+loss(t).toFixed(1)}%</em>`:""}</span>`).join("");
-  // 曲线与上面的汇总口径一致，按探测分钟对齐，缺测项不参与计算。
+  const chips = tasks.map(t=>{
+    const prev = recent(t);
+    const age = prev && Number.isFinite(prev.age_min) ? `<small class="sample-age">${prev.age_min}分钟前</small>` : "";
+    return `<span class="target" title="${esc(t.name)}"><span>${esc(t.name)}</span><b>${label(prev || t)}</b>${loss(t)>0?`<em>·${+loss(t).toFixed(1)}%</em>`:""}${age}</span>`;
+  }).join("");
+  // 历史曲线按探测分钟对齐，缺测项不参与计算。
   const buckets = new Map();
   for (const t of tasks) for (const [ts,ms,percent] of t.points || []) {
     if (!buckets.has(ts)) buckets.set(ts,{times:[],losses:[]});
@@ -1469,9 +1484,11 @@ function probeStrip(s) {
     if (Number.isFinite(percent)) b.losses.push(percent);
   }
   const points = Array.from(buckets, ([ts,b])=>[ts,avg(b.times),avg(b.losses)]).sort((a,b)=>a[0]-b[0]);
-  const first = tasks[0];
-  const state = rtt != null ? rtt+" ms" : tasks.every(t=>label(t)===label(first)) ? label(first) : "暂无数据";
-  return `<button class="probe${warn?" problem":""}" data-jump="latency" title="下列目标最近有效延迟与丢包率的平均值，曲线按分钟汇总，红线表示丢包。点击查看全部目标">
+  const first = label(summary[0]);
+  let state = previous.length ? "暂无新数据" : "暂无数据";
+  if (rtt != null) state = (previous.length ? "上次 " : "") + rtt + " ms";
+  else if (summary.every(t=>label(t)===first)) state = (previous.length ? "上次" : "") + first;
+  return `<button class="probe${warn?" problem":""}" data-jump="latency" title="延迟和丢包率按当前有效结果取平均。没有新结果时，显示近一小时各目标上次探测的结果及时间。曲线按分钟汇总，红线表示丢包。点击查看全部目标">
     <span class="probe-head">${icon}延迟 <strong>${state}</strong>${lost!=null?`<small>丢包 ${lost}%</small>`:""}${data.count>tasks.length?`<b>+${data.count-tasks.length}</b>`:""}${cardChart(points,true)}</span>
     <span class="targets">${chips}</span>
   </button>`;

@@ -993,6 +993,58 @@ class PanelTests(unittest.TestCase):
         for target in read(T+360)["tasks"]:
             self.assertEqual((target["last"], target["last_loss"], target["error"]), (None, None, False))
 
+    def test_card_latency_matches_latest_detail_without_extending_freshness(self):
+        """曲线只展示 15 分钟，过期摘要与默认详情的最近一小时对齐。"""
+        self.add_targets(3)
+
+        def read(now):
+            self.report(now)  # 只有流量上报，节点仍在线
+            rows = vt.Handler._server_result("GET", "/api/servers", {}, now, None)[1]
+            return rows[0]["latency"]["tasks"]
+
+        self.report(T+5, lat=[[tid,5,5,10,1,12] for tid in (1,2,3)])
+        self.report(T+65, lat=[[1,5,4,24,1,25], [2,5,0,0,0,0], [3,0,-1,0,0,0]])
+        latest = T + 60
+        self.assertEqual(read(latest+180)[0]["last"], 24)
+        for age in (181, 900, 901, 3600):
+            now = latest + age
+            targets = read(now)
+            with vt.txn() as db:
+                detail = vt.latency_series(db, 1, {}, now)["tasks"]
+            self.assertEqual(len(targets), 3)
+            self.assertEqual(len(detail), 3)
+            for target, task in zip(targets, detail):
+                with self.subTest(age=age, tid=target["id"]):
+                    self.assertEqual(target["id"], task["id"])
+                    self.assertEqual(bool(target["points"]), age <= 900)
+                    self.assertEqual((target["last"], target["last_loss"], target["error"]), (None, None, False))
+                    self.assertEqual(target["recent"]["age_min"], age // 60)
+                    for field in ("last", "last_loss", "error"):
+                        self.assertEqual(target["recent"][field], task["stats"][field])
+        for task in read(latest+3601):
+            self.assertFalse(task.get("recent"))
+            self.assertTrue(task.get("has_history"))
+
+    def test_card_latency_distinguishes_stale_zero_from_unmeasured_and_offline(self):
+        self.add_targets(2)
+        self.report(T+5, lat=[[1,5,5,0,0,0]])
+        self.report(T+300)
+
+        def cards(now):
+            return vt.Handler._server_result("GET", "/api/servers", {}, now, None)[1][0]
+
+        stale, pending = cards(T+300)["latency"]["tasks"]
+        self.assertEqual(stale["recent"]["last"], 0)
+        self.assertFalse(pending.get("recent"))
+        self.assertFalse(pending.get("has_history"))
+        offline = cards(T+1500)
+        self.assertFalse(offline["online"])
+        self.assertFalse(offline["latency"]["tasks"][0].get("recent"))
+        self.report(T+1505, lat=[[1,5,5,12,0,12]])
+        fresh = cards(T+1505)["latency"]["tasks"][0]
+        self.assertEqual(fresh["last"], 12)
+        self.assertFalse(fresh.get("recent"))
+
     def test_card_rate_history(self):
         """首页仅返回最近 16 次采样，下行在前、上行在后，离线时不冒充实时曲线。"""
         for i in range(20):

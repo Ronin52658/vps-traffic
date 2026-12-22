@@ -207,8 +207,32 @@ function checkNodeCard() {
   assert.equal(run('expiryText(addDays(todayIso(),-2))'),"已到期 2 天");
   console.log("PASS 节点卡片字段、网速、丢包、空探测和到期日");
 }
+function checkCardLatencyHistory() {
+  const visible = (tasks, online=true) => run(`probeStrip(${JSON.stringify({online,latency:{tasks,count:tasks.length}})})`)
+    .replace(/<[^>]*>/g,"").replace(/\s+/g,"");
+  const stale = (name,last,last_loss,error=false) => ({
+    name,last:null,last_loss:null,error:false,points:[],recent:{last,last_loss,error,age_min:7}
+  });
+  const a = stale("A",20,20), b = stale("B",null,100), c = stale("C",null,null,true);
+  const history = visible([a,b,c]);
+  assert.match(history,/上次20ms/);
+  assert.match(history,/A.*20ms.*B.*超时.*C.*探测失败/);
+  assert.equal((history.match(/7分钟前/g) || []).length,3);
+  assert.doesNotMatch(history,/等待探测|NaN|undefined/);
+  assert.match(visible([b]),/上次超时/);
+  assert.match(visible([stale("D",0,0)]),/上次0ms/);
+  assert.match(visible([{name:"E",has_history:true}]),/暂无新数据/);
+  const mixed = visible([a,b,{name:"F",last:11,last_loss:0}]);
+  assert.match(mixed,/延迟11ms丢包0%/);
+  assert.match(mixed,/A20ms7分钟前/);
+  const offline = visible([a,b,c],false);
+  assert.match(offline,/离线/);
+  assert.doesNotMatch(offline,/20ms|超时|探测失败|分钟前/);
+  console.log("PASS 首页延迟显示上次探测和时间，历史值不混入实时汇总");
+}
 async function checkDashboard() {
   checkNodeCard();
+  checkCardLatencyHistory();
   assert.equal(run("bandwidth(null)"), "—");
   assert.equal(run("bandwidth(0)"), "0 Mbps");
   assert.equal(run("bandwidth(12500000)"), "100 Mbps");
