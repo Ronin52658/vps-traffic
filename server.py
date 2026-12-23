@@ -15,6 +15,7 @@ VPS 流量监控面板 - 服务端（仅用 Python 标准库，Python 3.9+）
                  设为 0 可临时关闭（不建议）
   VT_AGENT_REPO / VT_AGENT_COMMIT / VT_AGENT_INSTALL_SHA256
                  覆盖 agent_pin.json：Agent 安装脚本所在的 GitHub 仓库、固定提交和 install.sh 的 SHA256
+  VT_INSTALL_BASE 独立 HTTPS 引导脚本目录。留空时关闭一次性注册，只提供原有安装命令
   VT_TG_TOKEN    Telegram Bot Token（可选，建议写在 /etc/vps-traffic-panel.env，权限 600）
   VT_TG_CHAT     Telegram Chat ID（可选）
   VT_SESSION_DAYS 登录保持天数，默认 30；期间每天首次访问会自动续期
@@ -153,6 +154,25 @@ def _load_agent_pin():
 
 
 AGENT_PIN = _load_agent_pin()
+
+
+def _load_install_base():
+    """此值会直接拼到 shell 命令中。只允许 HTTPS 域名、可选端口和简单路径。"""
+    url = os.environ.get("VT_INSTALL_BASE", "").rstrip("/")
+    if not url or not AGENT_PIN or AGENT_PIN["local_only"]:
+        return ""
+    m = re.fullmatch(r"https://([A-Za-z0-9.-]+)(?::([0-9]{1,5}))?((?:/[A-Za-z0-9._~-]+)*)", url)
+    if (not m or len(m[1]) > 253 or not 1 <= int(m[2] or "443") <= 65535
+            or any(not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", label)
+                   for label in m[1].split("."))
+            or any(segment in (".", "..") for segment in m[3].split("/"))):
+        print("[warn] VT_INSTALL_BASE 地址无效，已关闭一次性注册")
+        return ""
+    return url
+
+
+INSTALL_BASE = _load_install_base()
+ENROLL_TTL = 600
 DEFAULT_INTERVAL = 3            # 有人在看面板时的上报/刷新间隔（秒）
 DEFAULT_IDLE = DEFAULT_INTERVAL # 默认全天按实时间隔上报，仍可单独设置空闲间隔
 LEGACY_DEFAULT_IDLE = 60        # 升级前已下发的空闲间隔（秒）
@@ -242,6 +262,11 @@ CREATE TABLE IF NOT EXISTS servers(
   rate_tx REAL NOT NULL DEFAULT 0,
   iface TEXT NOT NULL DEFAULT '',
   hostname TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS enrollments(
+  server_id INTEGER PRIMARY KEY REFERENCES servers(id) ON DELETE CASCADE,
+  digest BLOB NOT NULL UNIQUE,
+  expires INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS report_cursor(
   server_id INTEGER NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
@@ -647,6 +672,58 @@ def login_ok(ip):
     d = dict(sorted(d.items(), key=lambda kv: kv[1])[-50:])   # 最多记 50 个
     with txn() as conn:
         set_setting(conn, "login_ips", json.dumps(d))
+
+
+# ---------------------------------------------------------------- Agent 一次性注册
+
+_ENROLL_LOCK = threading.Lock()
+_ENROLL_ATTEMPTS = collections.OrderedDict()
+
+
+def enroll_limited(ip):
+    """单独限流，不让匿名注册请求影响管理员登录。"""
+    try:
+        ip = str(ipaddress.ip_address(ip.split("%", 1)[0]))
+    except ValueError:
+        ip = "unknown"
+    with _ENROLL_LOCK:
+        now = time.monotonic()
+        attempts = _ENROLL_ATTEMPTS.setdefault(ip, collections.deque())
+        _ENROLL_ATTEMPTS.move_to_end(ip)
+        if len(_ENROLL_ATTEMPTS) > MAX_FAIL_ENTRIES:
+            _ENROLL_ATTEMPTS.popitem(last=False)
+        while attempts and attempts[0] <= now - 60:
+            attempts.popleft()
+        if len(attempts) >= 20:
+            return True
+        attempts.append(now)
+        return False
+
+
+def issue_enrollment(conn, sid):
+    code = secrets.token_urlsafe(16)
+    digest = hashlib.sha256(code.encode("ascii")).digest()
+    conn.execute("INSERT INTO enrollments(server_id,digest,expires) VALUES(?,?,?) "
+                 "ON CONFLICT(server_id) DO UPDATE SET digest=excluded.digest, expires=excluded.expires",
+                 (sid, digest, int(time.time()) + ENROLL_TTL))
+    return {"code": code, "expires_in": ENROLL_TTL}
+
+
+def redeem_enrollment(code):
+    if not isinstance(code, str) or not re.fullmatch(r"[A-Za-z0-9_-]{22}", code):
+        return None
+    digest = hashlib.sha256(code.encode("ascii")).digest()
+    with txn() as conn:
+        # 在同一事务内核销，提交成功之后才能向客户端发送凭证。
+        row = conn.execute("SELECT token FROM servers JOIN enrollments ON servers.id=enrollments.server_id "
+                           "WHERE digest=?", (digest,)).fetchone()
+        if not row:
+            return None
+        cur = conn.execute("DELETE FROM enrollments WHERE digest=? AND expires>?", (digest, int(time.time())))
+        if cur.rowcount != 1:
+            return None
+        return (f"{row['token']} {REPORT_INTERVAL} {AGENT_PIN['commit']} "
+                f"{AGENT_PIN['install_sha256']}\n").encode("ascii")
 
 
 # ---------------------------------------------------------------- 周期计算
@@ -1960,6 +2037,7 @@ def export_backup():
     try:
         ph = ",".join("?" * len(SECURITY_SETTINGS))
         out.execute(f"DELETE FROM settings WHERE k IN ({ph})", SECURITY_SETTINGS)
+        out.execute("DELETE FROM enrollments")
         out.commit()
         out.execute("VACUUM")               # 删掉的内容不残留在文件空闲页里
     finally:
@@ -2222,6 +2300,7 @@ def restore_backup(upload_path):
                 for name, kind in stage.execute(
                         "SELECT name, type FROM sqlite_master WHERE type IN ('trigger','view')").fetchall():
                     stage.execute(f'DROP {kind.upper()} IF EXISTS "{name.replace(chr(34), chr(34) * 2)}"')
+                stage.execute("DROP TABLE IF EXISTS enrollments")  # 不从备份恢复注册码
                 migrate(stage)                       # 旧版本备份缺的表、字段或索引补上
                 normalize_restored(stage)            # 逐字段校验，被改过的备份也不能塞进异常数据或 HTML
                 # 只保留可以从备份恢复的普通设置；密码、会话密钥、登录白名单沿用当前面板
@@ -2351,7 +2430,7 @@ ICONS = {"/favicon.svg": ("icons/favicon.svg", "image/svg+xml"),
          "/apple-touch-icon.png": ("icons/apple-touch-icon.png", "image/png"),
          "/icon-512.png": ("icons/icon-512.png", "image/png")}
 
-ROUTE_SRV = re.compile(r"^/api/servers/(\d{1,15})(?:/(daily|hourly|cycles|reset|token|metrics|latency))?$")
+ROUTE_SRV = re.compile(r"^/api/servers/(\d{1,15})(?:/(daily|hourly|cycles|reset|token|enroll|metrics|latency))?$")
 ROUTE_GRP = re.compile(r"^/api/groups/(\d{1,15})$")
 ROUTE_LAT = re.compile(r"^/api/latency/(\d{1,15})$")
 ROUTE_LAT_SRV = re.compile(r"^/api/latency/server/(\d{1,15})$")
@@ -2558,7 +2637,9 @@ class Handler(BaseHTTPRequestHandler):
                 token = auth[7:] if auth.startswith("Bearer ") else ""
                 code, obj = handle_report(token, self.read_json(), ip)
                 return self.send_json(code, obj)
-            # Agent 上报靠 Token 认证、不带 Cookie，不需要 CSRF 检查；其余改动请求都要
+            if method == "POST" and path == "/api/enroll":
+                return self.api_enroll()
+            # Agent 上报和一次性注册均不依赖 Cookie；其余改动请求都要做 CSRF 检查
             if method != "GET" and not self.csrf_ok():
                 return self.send_json(403, {"error": "请求来源无效，请刷新页面后重试"})
             if method == "POST" and path == "/api/login":
@@ -2596,6 +2677,23 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:
             print(f"[http] {method} {path}: {e!r}")
             return self.send_json(500, {"error": "internal error"})
+
+    def api_enroll(self):
+        if not INSTALL_BASE:
+            return self.send_json(404, {"error": "未启用一次性注册"})
+        if not self.forwarded_https():
+            return self.send_json(403, {"error": "注册必须使用 HTTPS"})
+        if enroll_limited(self.client_ip()):
+            return self.send_json(429, {"error": "请求过于频繁，请稍后重试"})
+        data = redeem_enrollment(self.read_json().get("code"))
+        if not data:
+            return self.send_json(403, {"error": "注册码无效或已过期，请重新生成"})
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
 
     def send_backup(self):
         path = export_backup()
@@ -2831,6 +2929,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, {"tz": TZ_NAME, "now": now, "base_url": self.base_url(), "db_revision": revision,
                                         "telegram": bool(TG_TOKEN and TG_CHAT),
                                         "session_days": SESSION_TTL // 86400,
+                                        "install_base": INSTALL_BASE if INSTALL_BASE and self.forwarded_https() else "",
                                         "interval": REPORT_INTERVAL, "idle_interval": IDLE_INTERVAL,
                                         "site_name": name, "theme": theme if theme in THEMES else "dark", "agent": AGENT_PIN, **self.notify_meta()})
         if path == "/api/settings" and method == "POST":
@@ -2858,6 +2957,8 @@ class Handler(BaseHTTPRequestHandler):
                 for n, sid in enumerate(ids):
                     conn.execute("UPDATE servers SET sort=? WHERE id=?", (n, sid))
             return self.send_json(200, {"ok": True})
+        if method == "POST" and path.endswith("/enroll") and not self.forwarded_https():
+            return self.send_json(403, {"error": "注册必须使用 HTTPS"})
         body = self.read_json() if method == "PUT" or (method == "POST" and path == "/api/servers") else None
         code, result = Handler._server_result(method, path, qs, now, body)
         return self.send_json(code, result)
@@ -2949,8 +3050,13 @@ class Handler(BaseHTTPRequestHandler):
                 conn.execute("UPDATE cycles SET end_ts=? WHERE id=?", (now, cyc["id"]))
                 open_cycle(conn, srv, now)
                 return 200, {"ok": True}
+            if sub == "enroll" and method == "POST":
+                if not INSTALL_BASE:
+                    return 404, {"error": "未启用一次性注册"}
+                return 200, issue_enrollment(conn, sid)
             if sub == "token" and method == "POST":
                 token = secrets.token_urlsafe(24)
+                conn.execute("DELETE FROM enrollments WHERE server_id=?", (sid,))
                 conn.execute("UPDATE servers SET token=? WHERE id=?", (token, sid))
                 return 200, {"token": token}
         return 405, {"error": "method not allowed"}

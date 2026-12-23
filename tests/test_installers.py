@@ -63,6 +63,17 @@ class InstallerTests(unittest.TestCase):
             status, log = self.panel_args(LISTEN=addr, PORT="65535", DOMAIN="traffic.test:8443")
             self.assertEqual(status, 0, log)
 
+    def test_install_site_validation(self):
+        block = PANEL[PANEL.index('if [ "$INSTALL_BASE" = off ]'):PANEL.index("PORT=${PORT:-8080}")]
+        for url, valid in [("https://get.example.org/vt/", True), ("off", True), ("", True),
+                           ("http://get.example.org", False), ("https://get.example.org/&", False)]:
+            script = 'set -e\npython3() { "$PY" "$@"; }\n' + block + 'echo "base=$INSTALL_BASE"\n'
+            rc, log = run_shell(script, PY=Path(sys.executable).as_posix(),
+                                SRC=Path.cwd().as_posix(), INSTALL_BASE=url)
+            self.assertEqual(rc == 0, valid, log)
+            if valid:
+                self.assertIn("base=" + ("" if url == "off" else url.rstrip("/")), log)
+
     def test_invalid_settings_stop_before_install(self):
         for key, value in [("PORT","0"), ("PORT","65536"), ("DOMAIN","traffic.test:99999"),
                            ("LISTEN","123.456.789.1"), ("PROXIES","10.0.0.0/72"),

@@ -21,6 +21,9 @@ class Request:
     def transport_ok(self):
         return None
 
+    def forwarded_https(self):
+        return True
+
     def csrf_ok(self):
         return True
 

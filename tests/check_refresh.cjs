@@ -373,6 +373,163 @@ function serverEditor() {
   return {...page,form,button,group};
 }
 
+function enrollmentEditor() {
+  const page = serverEditor(), {run,ctx} = page;
+  const copied = [];
+  ctx.confirm = () => true;
+  ctx.saveCopy = text => copied.push(text);
+  run('copyText=saveCopy; META.install_base="https://get.example.com/vt";'+
+    'META.base_url="https://traffic.example.com:8443"; META.agent={local_only:false};');
+  return {...page,copied};
+}
+
+const enrollment = {code:"Ab-_123456789012345678",expires_in:600};
+const pair = "traffic.example.com:8443 " + enrollment.code;
+test("安装和升级入口都可直接复制，切换下载工具不生成注册码，命令不含节点凭据",()=>{
+  const {run,get,queue,copied} = enrollmentEditor();
+  run('tabSettings({id:7,name:"existing",token:"original"},()=>true)');
+  const markup = get("#tabBody").innerHTML;
+  const wget = get("#enrollWget");
+  for (const download of ["curl -fsS","wget -qO- --https-only","curl -fsS"]) {
+    wget.checked = download.startsWith("wget");
+    wget.onchange();
+    for (const [id,path] of [["shortInstall","a"],["shortUpgrade","u"]]) {
+      assert.ok(markup.includes('id="'+id+'"'));
+      assert.ok(markup.includes('id="'+id+'Copy"'));
+      const cmd = download+" https://get.example.com/vt/"+path+" | sh";
+      assert.equal(get("#"+id).textContent,cmd);
+      get("#"+id+"Copy").onclick();
+      assert.equal(copied.pop(),cmd);
+    }
+  }
+  assert.equal(queue.length,0);
+});
+
+test("方法二的镜像安装与升级可复制短命令，配对信息与主入口共享",async()=>{
+  const {run,get,queue,copied} = enrollmentEditor();
+  run('tabSettings({id:7,name:"existing",token:"original"},()=>true)');
+  const markup = run('altInstallHtml("original")');
+  const wget = get("#enrollWget");
+  for (const download of ["curl -fsS","wget -qO- --https-only"]) {
+    wget.checked = download.startsWith("wget");
+    wget.onchange();
+    for (const [id,path] of [["mirrorInstall","ma"],["mirrorUpgrade","mu"]]) {
+      assert.ok(markup.includes('id="'+id+'"'));
+      assert.ok(markup.includes('id="'+id+'Copy"'));
+      const cmd = download+" https://get.example.com/vt/"+path+" | sh";
+      assert.equal(get("#"+id).textContent,cmd);
+      get("#"+id+"Copy").onclick();
+      assert.equal(copied.pop(),cmd);
+    }
+  }
+  assert.equal(queue.length,0);
+  assert.match(markup,/id="mirrorPair"/);
+  const issue = get("#enrollBtn").onclick();
+  queue.shift().resolve(enrollment);
+  await issue;
+  get("#mirrorPair").onclick();
+  assert.deepEqual(copied,[pair]);
+  assert.equal(queue.length,0);
+  const reset = get("#tokenBtn").onclick();
+  queue.shift().resolve({token:"rotated"});
+  await reset;
+  get("#mirrorUpgradeCopy").onclick();
+  assert.equal(copied.pop(),"wget -qO- --https-only https://get.example.com/vt/mu | sh");
+  run('META.install_base=""');
+  const fallback = run('altInstallHtml("original")');
+  assert.doesNotMatch(fallback,/id="mirror(?:Install|Upgrade|Pair)/);
+  assert.match(fallback,/id="altMir"/);
+  assert.match(fallback,/id="altUpgrade"/);
+});
+
+test("新增节点自动生成配对信息，单行安装可选，过期后只有无凭据的命令可复制",async()=>{
+  const {run,get,form,queue,copied} = enrollmentEditor();
+  run("openAdd()");
+  const saved = form.onsubmit(submitEvent);
+  queue.shift().resolve({id:9,token:"long-term"});
+  await nextTurn();
+  const req = queue.shift();
+  assert.equal(req.path,"/api/servers/9/enroll");
+  assert.equal(req.options.method,"POST");
+  req.resolve(enrollment);
+  await saved;
+  assert.match(get("#addBody").innerHTML,/<details[^>]*>[\s\S]*install-long-term/);
+  const suffix = "https://get.example.com/vt/a | sh -s -- " + pair;
+  const cmd = get("#enrollCmd"), copy = get("#enrollCopy"), wget = get("#enrollWget");
+  const info = get("#pairInfo"), pairCopy = get("#pairCopy");
+  assert.equal(info.textContent,pair);
+  pairCopy.onclick();
+  assert.equal(cmd.textContent,"curl -fsS "+suffix);
+  assert.match(get("#enrollStatus").textContent,/10:00/);
+  copy.onclick();
+  wget.checked = true;
+  wget.onchange();
+  copy.onclick();
+  assert.deepEqual(copied,[pair,"curl -fsS "+suffix,"wget -qO- --https-only "+suffix]);
+  assert.equal(info.textContent,pair);
+  run("Date.now=()=>Date.parse('2026-12-15T12:09:59+08:00')");
+  pairCopy.onclick();
+  assert.match(get("#enrollStatus").textContent,/00:01/);
+  run("Date.now=()=>Date.parse('2026-12-15T12:10:00+08:00')");
+  pairCopy.onclick();
+  copy.onclick();
+  assert.equal(copied.length,4);
+  assert.equal(info.textContent,"");
+  assert.equal(cmd.textContent,"");
+  assert.match(get("#enrollStatus").textContent,/过期/);
+  get("#shortUpgradeCopy").onclick();
+  assert.equal(copied.pop(),"wget -qO- --https-only https://get.example.com/vt/u | sh");
+});
+
+test("打开节点设置不自动重发注册码，生成失败可重试，重置 Token 清除短命令",async()=>{
+  const {run,get,queue} = enrollmentEditor();
+  run('tabSettings({id:7,name:"existing",token:"original"},()=>true)');
+  assert.equal(queue.length,0);
+  const btn = get("#enrollBtn"), cmd = get("#enrollCmd");
+  const failed = btn.onclick();
+  btn.onclick();
+  assert.equal(queue.length,1);
+  queue.shift().reject(Error("offline"));
+  await failed;
+  assert.match(get("#enrollStatus").textContent,/offline/);
+  const retry = btn.onclick();
+  assert.equal(queue[0].path,"/api/servers/7/enroll");
+  queue.shift().resolve(enrollment);
+  await retry;
+  assert.ok(cmd.textContent.endsWith(enrollment.code));
+  assert.equal(get("#pairInfo").textContent,pair);
+  const reset = get("#tokenBtn").onclick();
+  queue.shift().resolve({token:"rotated"});
+  await reset;
+  assert.equal(cmd.textContent,"");
+  assert.equal(get("#pairInfo").textContent,"");
+  assert.equal(get("#cmd").textContent,"install-rotated");
+  const late = btn.onclick();
+  run('openSheet("another node")');
+  queue.shift().resolve(enrollment);
+  await late;
+  assert.equal(cmd.textContent,"");
+  assert.equal(get("#pairInfo").textContent,"");
+});
+
+test("不合法的注册码响应被拒绝，未配置安装站或使用本地包时保留完整安装流程",()=>{
+  const {run,ctx} = enrollmentEditor();
+  ctx.reply = enrollment;
+  const valid = () => run('validReply("/api/servers/1/enroll",reply,true)');
+  assert.equal(valid(),true);
+  for (const fields of [{code:";"+enrollment.code.slice(1)},{expires_in:0},{expires_in:601}]) {
+    ctx.reply = {...enrollment,...fields};
+    assert.equal(valid(),false);
+  }
+  run("const originalMeta = {...META}");
+  for (const meta of [{install_base:""},{install_base:"https://a;id"},{agent:{local_only:true}}]) {
+    ctx.partial = meta;
+    const markup = run('Object.assign(META,originalMeta,partial); installHtml("fallback")');
+    assert.doesNotMatch(markup,/id="(?:enrollBtn|shortInstall|shortUpgrade|pairInfo)"/);
+    assert.match(markup,/install-fallback/);
+  }
+});
+
 test("新增服务器只提交一次，旧响应不能替换新节点的安装命令",async()=>{
   const {run,form,queue,button,get} = serverEditor();
   run("openAdd()"); form.value = "A";

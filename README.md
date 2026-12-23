@@ -4,7 +4,7 @@
 
 - **面板**：Python 标准库（3.9+）和 SQLite 3.25+，单个网页，无需安装第三方 Python 包
 - **Agent**：只用 `sh` + `awk` + `curl`/`wget`，不监听端口、不执行面板下发的命令，以非 root 沙箱运行
-- **安装可验证**：Agent 从 GitHub 固定提交下载，安装前双层 SHA256 校验
+- **两种安装方式**：可选独立安装站和一次性注册码，保留固定提交、双层 SHA256 校验的完整命令
 - **强制 HTTPS**：面板只能经反代（如 Nginx Proxy Manager）以 `https://域名` 访问
 
 ## 功能
@@ -29,11 +29,18 @@
 
 ### 1. 部署面板
 
-准备一个域名解析到反代所在的机器，在面板机器上以 root 运行：
+准备一个域名解析到反代所在的机器，在面板机器上以 root 运行。已有独立安装站时，可使用下面的短命令。下文的 `get.example.com` 都是占位地址，须换成[已发布的安装站](#发布短命令安装站)。
 
 ```sh
-git clone https://github.com/Ronin52658/vps-traffic.git && cd vps-traffic
-sh install_panel.sh --domain traffic.example.com --port 8080
+curl -fsS https://get.example.com/p | sh
+```
+
+首次运行会从终端询问面板域名、监听端口和 Cloudflare 代理设置。无人值守时用 `curl -fsS https://get.example.com/p | sh -s -- --domain traffic.example.com`。升级时自动沿用原配置，并启用该安装站。此入口会下载并校验完整面板包，不需要 Git。HTTPS 反代仍需按第 2 节配置。
+
+**没有安装站也可直接部署**，在空目录里执行以下命令，默认端口为 8080。
+
+```sh
+git clone https://github.com/Ronin52658/vps-traffic && sh vps-traffic/install_panel.sh --domain traffic.example.com
 ```
 
 首次安装成功后会打印随机生成的登录密码。想自己设密码，加 `--ask-password`（至少 8 位，不会留在 shell 历史里）。安装前会检查端口、监听地址、代理网段和时区。系统缺少时区数据时请先安装 `tzdata`。面板和 Agent 安装脚本都会检查服务状态，重启失败或检查时服务未处于 `active` 状态会返回非零退出码并显示最近日志。
@@ -41,6 +48,7 @@ sh install_panel.sh --domain traffic.example.com --port 8080
 | 参数 | 说明 |
 |---|---|
 | `--domain` | 面板域名，首次安装必填 |
+| `--install-base` | 独立安装站 HTTPS 地址，可包含子路径。省略时沿用配置，传 `off` 关闭短命令 |
 | `--port` | 监听端口，默认 8080 |
 | `--listen` | IPv4 或 IPv6 地址，如 `127.0.0.1`、`::1`，默认 `0.0.0.0`（Docker 里的 NPM 需要能连到） |
 | `--proxy` | 信任的反代地址（逗号分隔的 IP 或网段），默认 `127.0.0.1,::1,172.16.0.0/12` |
@@ -63,10 +71,37 @@ sh install_panel.sh --domain traffic.example.com --port 8080
 
 ### 3. 加入 VPS
 
-面板首页“设置”→“新增服务器”，复制生成的完整命令，在对应 VPS 上以 root 运行。已发布版的直连命令示例如下。下载、校验或安装失败时会保留错误码并清理临时文件。
+在面板首页打开“设置”→“新增服务器”。已启用[独立安装站](#发布短命令安装站)时，点击“复制安装命令”，在对应 VPS 上以 root 运行。下文用 `get.example.com` 代表实际安装站。
 
 ```sh
-( f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; if command -v curl >/dev/null; then curl -fsSL --proto '=https' --connect-timeout 5 -m 20 -o "$f" <地址>; else wget -q --https-only -T 15 -t 1 -O "$f" <地址>; fi &&
+curl -fsS https://get.example.com/a | sh
+```
+
+等终端提示后，点击“复制配对信息”，粘贴整行并回车。输入时终端会隐藏域名和注册码。新节点会自动生成配对信息，已有节点可在该节点的“设置”里点击“生成注册码”。
+
+- 如果只想粘贴一次或没有交互终端，展开“无人值守安装”，复制包含域名和一次性注册码的单行命令。此方式会把注册码写入命令行，使用前请勿分享。
+- 可勾选“使用 wget”（需 GNU Wget）。引导器先从安装站下载两个脚本，失败后尝试 GitHub 直连和两个镜像；分别用安装站发布时固定的 SHA256 校验，通过后才向面板提交注册码。注册请求不跟随重定向，凭证不会发给镜像。
+- 注册码仅用于该节点，10 分钟内可兑换一次。请在使用前保密。重发会让该节点的旧码失效，不会影响现有 Agent。重置 Token、删除节点和还原备份也会使旧码失效。每个来源 IP 每分钟最多兑换请求 20 次。
+- 长期 Token 和上报间隔从面板获取。兑换成功后即使安装中断，重试也需要生成新码。安装站与面板的 Agent 版本不一致时停止安装，请同步版本或改用完整命令。
+- 短命令会以 root 身份直接执行安装站的引导脚本，须信任该站及其发布权限。普通 Shell 可能只返回管道末端的状态，自动化部署请在 Bash 中先启用 `set -o pipefail`，并确认最后输出服务为 `active`。
+
+**方法二：经镜像下载（自动切换）**
+
+在面板里展开“VPS 连不上 GitHub？”，复制镜像安装命令。运行后粘贴上方同一份配对信息，无需重新生成注册码。
+
+```sh
+curl -fsS https://get.example.com/ma | sh
+```
+
+镜像安装和升级都从独立安装站读取引导脚本。下载 `install.sh` 和 `agent.sh` 时，每个文件分别按 `gh-proxy.com` → `ghproxy.net` → GitHub 直连 → 安装站的顺序尝试。下载失败或 SHA256 不匹配就自动换源，全部失败则停止。注册码只提交给面板。若 VPS 也无法访问安装站，请用下方的镜像长命令或手动上传。
+
+<details>
+<summary>没有安装站或需要自行验证脚本时，使用完整校验、镜像或离线安装</summary>
+
+未启用安装站时，面板直接显示完整命令。已启用时，可展开“备用长命令”。以下安装命令含长期 Token，请勿分享。下载、校验或安装失败时会保留错误码并清理临时文件。
+
+```sh
+( f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; u='<地址>'; if command -v curl >/dev/null; then curl -fsSL --proto '=https' --connect-timeout 5 -m 20 -o "$f" "$u"; else wget -q --https-only -T 15 -t 1 -O "$f" "$u"; fi &&
 echo "<install.sh 的 SHA256>  $f" | sha256sum -c - && sh "$f" --ref <提交> --server 'https://traffic.example.com' --token <TOKEN> --interval 3
 )
 ```
@@ -76,16 +111,35 @@ echo "<install.sh 的 SHA256>  $f" | sha256sum -c - && sh "$f" --ref <提交> --
 - 可选参数加在第二行末尾：`--iface eth0` 指定网卡（默认按默认路由自动检测）。
 - 卸载时在 VPS 上使用随包脚本 `sh ./install.sh --uninstall`。这会删除该 VPS 上的 Agent 配置和本地待上报数据。
 
-**VPS 连不上 GitHub**：服务器“设置”里安装命令下方展开“VPS 连不上 GitHub？”，面板会生成两种装法：
+**VPS 连不上 GitHub** 时，在服务器“设置”里展开“VPS 连不上 GitHub？”可选择两种方式。
 
 - **手动上传**：在能访问 GitHub 的机器上下载固定提交的 `install.sh` 和 `agent.sh`，传到 VPS 的 `/root/`，运行 `sh install.sh --agent-file agent.sh --server ... --token ...`。
-- **经镜像下载（自动切换）**　点击“复制镜像安装命令”，在对应 VPS 上整段执行。`install.sh` 和 `agent.sh` 分别按 `gh-proxy.com` → `ghproxy.net` → GitHub 直连尝试。解析失败、连接超时、下载失败或 SHA256 不匹配时自动换源。所有来源失败会停止并清理临时文件。安装命令含该节点的 Token，只能用于这一台 VPS。
+- **经镜像下载（自动切换）**　点击“复制镜像安装长命令”，在对应 VPS 上整段执行。`install.sh` 和 `agent.sh` 分别按 `gh-proxy.com` → `ghproxy.net` → GitHub 直连尝试。解析失败、连接超时、下载失败或 SHA256 不匹配时自动换源。所有来源失败会停止并清理临时文件。安装命令含该节点的 Token，只能用于这一台 VPS。
 
 两种方式都照样校验 SHA256，镜像或传输途中被改过的文件装不上。
 
+</details>
+
 ### 4. 更新 Agent
 
+在节点“设置”里点击“复制升级命令”，用 root 执行。已安装的多台 VPS 可以共用同一条命令，无需注册码。
+
+```sh
+curl -fsS https://get.example.com/u | sh
+```
+
+**优先使用镜像批量升级**时，复制“方法二”中的升级命令。和普通升级一样，无需配对。
+
+```sh
+curl -fsS https://get.example.com/mu | sh
+```
+
+此命令升级到**安装站发布的固定版本**。先确认安装站已经更新，避免装回旧版。升级沿用各台机器的面板地址、Token、网卡和上报间隔。没有配置文件时会停止。版本相同且服务正常时跳过，服务异常时返回错误。需要强制重装时将末尾的 `| sh` 改为 `| FORCE=1 sh`。
+
 请先升级面板，再更新各台 Agent。新版面板仍能接收旧版 Agent 的上报。两端都升级后，面板才能使用精度为 0.01 秒的采样时长计算带宽。升级不会补回以前漏计的流量，也不会重算历史峰值。新版 Agent 的队列增加了采样时长字段，有待上报样本时请勿降级，以免旧版丢弃这些样本。
+
+<details>
+<summary>没有安装站时，使用本地包、GitHub 或镜像升级</summary>
 
 如果使用未发布的本地包（`agent_pin.json` 中的 `local_only` 为 `true`），请将同一包内的 `install.sh` 和 `agent.sh` 放到目标 VPS 的同一目录，在该目录执行 `sh ./install.sh --agent-file ./agent.sh --upgrade`。GitHub 更新命令只会获取已发布的版本。
 
@@ -100,16 +154,30 @@ Agent 版本和面板固定的版本不一致时，首页卡片显示“Agent �
 - `update.sh` 和面板镜像批量命令在版本相同时检查服务状态。服务正常则跳过，未运行或无法查询时返回非零退出码并提示检查 `systemctl status vps-traffic-agent`，不会自动启动已停止的服务。
 - 从旧版 root 服务升级时保留待上报数据，交由 systemd 在启用 DynamicUser 时迁移状态目录。如果新旧两个实际目录并存，安装会提前中止，请备份并核对两边的状态。
 - `update.sh` 启动后先从 GitHub 原始文件服务获取版本清单，失败时改用 GitHub API。脚本文件依次尝试 GitHub 直连、`gh-proxy.com`、`ghproxy.net`。内置备用镜像仅提供脚本，校验值来自版本清单。显式设置 `MIRROR` 会优先从该地址读取清单和脚本，仅可指定自己信任的 HTTPS 前缀。
-- **无法下载 update.sh 或版本清单时**，打开任一节点的“设置”→“VPS 连不上 GitHub？”→“方法二”→“复制批量升级命令”，在已安装 Agent 的 VPS 上执行。这个命令使用当前面板固定的版本和校验值，不含节点 Token，可发给多个会话。各台机器保留原配置，版本相同则跳过。请先确认面板指定的是要部署的版本。
+- **无法下载 update.sh 或版本清单时**，打开任一节点的“设置”→“VPS 连不上 GitHub？”→“方法二”→“复制批量升级长命令”，在已安装 Agent 的 VPS 上执行。这个命令使用当前面板固定的版本和校验值，不含节点 Token，可发给多个会话。各台机器保留原配置，版本相同则跳过。请先确认面板指定的是要部署的版本。
 - 面板没有一键更新，Agent 也不会自动更新，升级始终由你在 VPS 上执行。建议先升一台观察几分钟再批量。
 
+</details>
+
 ### 5. 升级面板
+
+使用独立安装站部署的面板，重新运行第 1 节的短命令即可升级。使用 Git 部署的面板，在仓库上一级目录执行：
 
 ```sh
 cd vps-traffic && git pull && sh install_panel.sh
 ```
 
 数据库、密码、域名、端口、时区、反代、Cloudflare 和 Telegram 设置都会保留。
+
+## 发布短命令安装站
+
+只需由项目维护者或自托管管理员发布一次，多个面板可共用同一安装站。使用可信的独立 HTTPS 静态站点，面板服务本身无需托管安装脚本。
+
+1. 在已固定 Agent 版本的仓库根目录运行 `python3 tools/build_install_site.py https://get.example.com`。使用 GitHub Pages 时把地址换为站点实际根路径，例如 `https://ronin52658.github.io/vps-traffic`。构建仅需 Python 3.9+ 标准库。更换域名或子路径后必须重新构建。
+2. 将 `dist/` 中本次生成的 `p`、`a`、`u`、`ma`、`mu`、`install.sh`、`agent.sh` 和 `panel-<SHA256>.tar.gz` 原样发布。先上传安装包和脚本，再更新五个入口，确保它们可以直接下载，不重定向、不返回 HTML、不改写换行。旧站也需要发布新增的镜像入口 `/ma` 和 `/mu`。不要上传数据库、环境文件或工作目录。
+3. 首次部署执行构建器打印的命令。已有面板也可在更新后的项目目录执行 `sh install_panel.sh --install-base https://get.example.com`。在“新增服务器”里确认短命令的安装站和面板地址正确。暂时关闭可用 `sh install_panel.sh --install-base off`。若在 `/etc/vps-traffic-panel.env` 中单独配置了 `VT_INSTALL_BASE`，该文件优先。
+
+发布面板或更新固定版本后，重新构建并同步安装站。保留完整命令作为安装站不可用时的备用方式。标注 `local_only` 的开发包不支持发布安装站。
 
 ## 使用说明
 
@@ -258,7 +326,7 @@ VT_TG_CHAT=聊天ID
 
 ### 登录
 
-- 除 Agent 上报接口（Token 认证）外，所有页面和接口都要登录。
+- 管理接口需要登录。Agent 上报使用 Token 认证，一次性注册接口仅接受经可信反代转发的 HTTPS 请求和有效注册码。
 - 密码以 PBKDF2 哈希保存。登录保持 30 天、有访问自动续期（`VT_SESSION_DAYS` 可调）；改密码后其他设备失效，退出登录立即作废该会话。
 - 登录限流：同一 IP 连续输错 5 次锁 15 分钟；全部 IP 10 分钟内失败 30 次时暂停陌生 IP 登录 15 分钟，最近 30 天成功登录过的 IP 不受影响。
 - 忘记密码：在仓库目录运行 `sh install_panel.sh --ask-password`。
@@ -304,6 +372,7 @@ Agent 由 systemd 以临时普通用户（`DynamicUser`）运行，不是 root�
 | `update.sh` | 在 VPS 上升级已装的 Agent |
 | `agent_pin.json` | 固定的 Agent 版本：提交、install.sh 与 agent.sh 的 SHA256 |
 | `tools/pin_agent.sh` | 更新哈希、切换固定提交、检查 GitHub 上的文件 |
+| `tools/build_install_site.py`、`tools/bootstrap_*.sh` | 静态安装站构建器和引导脚本模板 |
 | `flags/` | 国旗图片（Noto Color Emoji，Apache 2.0） |
 | `icons/` | 网站图标 |
 | `demo/` | 演示站：`mock.js` 模拟后端，`build_demo.py` 生成 `demo.html` |
@@ -314,7 +383,7 @@ Agent 由 systemd 以临时普通用户（`DynamicUser`）运行，不是 root�
 2. 提交并推送
 3. `sh tools/pin_agent.sh pin <刚才的提交>` 更新 `agent_pin.json`，再提交推送
 4. `sh tools/pin_agent.sh check` 确认 GitHub 上的文件可下载且哈希一致
-5. 面板机器上升级面板，之后生成的安装命令就用新提交；已装的 VPS 运行 update.sh 升级
+5. 如果启用了短命令，重新构建并发布安装站。面板机器上升级面板，之后生成的安装命令就用新提交；已装的 VPS 运行 update.sh 升级
 
 合并 PR 请用 “Create a merge commit” 保留原提交哈希。也可以用环境变量 `VT_AGENT_REPO`、`VT_AGENT_COMMIT`、`VT_AGENT_INSTALL_SHA256` 覆盖固定版本。
 

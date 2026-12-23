@@ -9,6 +9,7 @@
 #   sh install_panel.sh --uninstall             （保留数据库 /var/lib/vps-traffic-panel）
 set -e
 PORT="" PASSWORD="" TZNAME="" UNINSTALL=0 DOMAIN="" PROXIES="" LISTEN="" CF=""
+INSTALL_BASE=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --ask-password)
@@ -22,6 +23,7 @@ while [ $# -gt 0 ]; do
       shift ;;
     --port) PORT=$2; shift 2 ;;
     --domain) DOMAIN=$2; shift 2 ;;
+    --install-base) INSTALL_BASE=$2; shift 2 ;;
     --proxy) PROXIES=$2; shift 2 ;;
     --listen) LISTEN=$2; shift 2 ;;
     --cloudflare) CF=$2; shift 2 ;;
@@ -60,9 +62,22 @@ if [ -f "$SVC" ]; then
   [ -n "$PROXIES" ] || PROXIES=$(sed -n 's/^Environment=VT_TRUSTED_PROXIES=//p' "$SVC" | head -1)
   [ -n "$LISTEN" ] || LISTEN=$(sed -n 's/^Environment=VT_LISTEN=//p' "$SVC" | head -1)
   [ -n "$CF" ] || CF=$(sed -n 's/^Environment=VT_CLOUDFLARE=//p' "$SVC" | head -1)
+  [ -n "$INSTALL_BASE" ] || INSTALL_BASE=$(sed -n 's/^Environment=VT_INSTALL_BASE=//p' "$SVC" | head -1)
   OLD_URL=$(sed -n 's/^Environment=VT_PUBLIC_URL=//p' "$SVC" | head -1)
   OLD_TG_TOKEN=$(sed -n 's/^Environment=VT_TG_TOKEN=//p' "$SVC" | head -1)
   OLD_TG_CHAT=$(sed -n 's/^Environment=VT_TG_CHAT=//p' "$SVC" | head -1)
+fi
+if [ "$INSTALL_BASE" = off ]; then
+  INSTALL_BASE=""
+elif [ -n "$INSTALL_BASE" ]; then
+  INSTALL_BASE=${INSTALL_BASE%/}
+  VT_INSTALL_BASE="$INSTALL_BASE" python3 -I -B - "$SRC" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import server
+if not server.INSTALL_BASE:
+    sys.exit("--install-base 需要有效的 HTTPS 安装站地址与已发布的 Agent 版本")
+PY
 fi
 PORT=${PORT:-8080}
 TZNAME=${TZNAME:-Asia/Shanghai}
@@ -172,6 +187,7 @@ sed -e "s/^Environment=VT_PORT=.*/Environment=VT_PORT=$PORT/" \
     -e "s#^Environment=VT_TZ=.*#Environment=VT_TZ=$TZNAME#" \
     -e "s#^Environment=VT_LISTEN=.*#Environment=VT_LISTEN=$LISTEN#" \
     -e "s#^Environment=VT_PUBLIC_URL=.*#Environment=VT_PUBLIC_URL=$PUBLIC_URL#" \
+    -e "s#^Environment=VT_INSTALL_BASE=.*#Environment=VT_INSTALL_BASE=$INSTALL_BASE#" \
     -e "s#^Environment=VT_TRUSTED_PROXIES=.*#Environment=VT_TRUSTED_PROXIES=$PROXIES#" \
     -e "s#^Environment=VT_CLOUDFLARE=.*#Environment=VT_CLOUDFLARE=$CF#" \
     "$SRC/vps-traffic-panel.service" > "$SVC"

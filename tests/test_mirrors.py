@@ -108,9 +108,12 @@ class MirrorTests(unittest.TestCase):
         return output
 
     def test_direct_install(self):
+        url = "https://raw.githubusercontent.com/" + PIN["repo"] + "/" + PIN["commit"] + "/install.sh"
+        self.assertEqual(self.direct.count(url), 1)
         for wget in (False, True):
             with self.subTest(wget=wget):
                 text = self.simulate(self.direct, wget=wget)
+                self.assertIn("GET " + url, text)
                 self.assertIn("EXEC --server https://panel.example --token mock_token_for_test --interval 5", text)
         for mode, status in (("outage", 6), ("badinstall", 1)):
             with self.subTest(mode=mode):

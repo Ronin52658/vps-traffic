@@ -306,7 +306,7 @@ const keepLogin = on => { try { on ? localStorage.setItem(LS_KEY, String(Date.no
       return R(200, {start: iso(start), end: iso(end - D), servers, rx: servers.reduce((a, x) => a + x.rx, 0), tx: servers.reduce((a, x) => a + x.tx, 0)});
     }
     if (path === "/api/password") return R(400, {error: "演示站不能修改密码"});
-    if (path === "/api/meta") return R(200, {tz: "Asia/Shanghai", now, base_url: "https://traffic.example.com", telegram: true, session_days: 30, ...IV, agent: {repo: "Ronin52658/vps-traffic", commit: "0123456789abcdef0123456789abcdef01234567", install_sha256: "0".repeat(64)}, offline_effective: offlineAfter()});
+    if (path === "/api/meta") return R(200, {tz: "Asia/Shanghai", now, base_url: "https://traffic.example.com", install_base: "https://get.example.com", telegram: true, session_days: 30, ...IV, agent: {repo: "Ronin52658/vps-traffic", commit: "0123456789abcdef0123456789abcdef01234567", install_sha256: "0".repeat(64)}, offline_effective: offlineAfter()});
     if (path === "/api/notify/test") return R(400, {error: "演示站不会真的发送 Telegram 消息"});
     if (path === "/api/order" && method === "POST") {
       const ids = body.ids || [];
@@ -405,7 +405,7 @@ const keepLogin = on => { try { on ? localStorage.setItem(LS_KEY, String(Date.no
       else Object.assign(LT[i], {name: body.name || body.host, kind: body.kind, host: body.host, port: body.kind === "tcp" ? +body.port : 0, interval: +body.interval, servers: body.servers ?? LT[i].servers});
       return R(200, {ok: true});
     }
-    const m = path.match(/^\/api\/servers\/(\d+)(?:\/(daily|hourly|cycles|reset|token|metrics|latency))?$/);
+    const m = path.match(/^\/api\/servers\/(\d+)(?:\/(daily|hourly|cycles|reset|token|enroll|metrics|latency))?$/);
     if (!m) return R(404, {error: "not found"});
     const s = S.find(x => x.id === +m[1]), sub = m[2];
     if (!s) return R(404, {error: "服务器不存在"});
@@ -465,6 +465,7 @@ const keepLogin = on => { try { on ? localStorage.setItem(LS_KEY, String(Date.no
       return R(200, {ok: true});
     }
     if (sub === "token" && method === "POST") { s.token = tok(); return R(200, {token: s.token}); }
+    if (sub === "enroll" && method === "POST") return R(200, {code: tok().slice(0, 22), expires_in: 600});
     return R(405, {error: "method not allowed"});
   }
   const today0 = now => dayStart(now);

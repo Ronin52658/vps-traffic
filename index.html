@@ -440,6 +440,14 @@ details.alt{margin-top:12px}
 details.alt summary{cursor:pointer;color:var(--muted);font-size:13.5px;padding:4px 0}
 details.alt[open] summary{margin-bottom:6px}
 pre.cmd{user-select:all;-webkit-user-select:all;border-radius:12px;padding:12px;white-space:pre-wrap;word-break:break-all;font-size:12px;margin:8px 0 12px}
+.enroll-info{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin:12px 0}
+.enroll-info label{display:flex;align-items:center;cursor:pointer}
+.enroll-info input{width:auto;margin:0;accent-color:var(--rx)}
+.enroll-note{margin-top:10px;overflow-wrap:anywhere}
+.enroll-group{border-top:1px solid var(--line);padding-top:12px;margin-top:14px}
+.enroll-row{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:8px 0}
+.enroll-row pre.cmd{min-width:0;flex:1 1 270px;margin:0;padding:10px;overflow-wrap:anywhere;word-break:normal}
+.enroll-row .btn{flex:none}
 h3{font-size:15px;margin:0 0 6px}
 .order{display:grid;gap:10px}
 .order-row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px 8px 8px 14px;border-radius:12px}
@@ -1248,6 +1256,8 @@ function validReply(path, data, write) {
   if (path === "/api/restore") return typeof data.safety_copy === "string" &&
     [data.servers, data.cycles, data.hourly].every(v => Number.isInteger(v) && v >= 0);
   if (path === "/api/servers") return id && token;
+  if (path.endsWith("/enroll")) return typeof data.code === "string" && /^[A-Za-z0-9_-]{22}$/.test(data.code)
+    && Number.isInteger(data.expires_in) && data.expires_in > 0 && data.expires_in <= 600;
   if (path.endsWith("/token")) return token;
   if (path === "/api/groups" || path === "/api/latency") return id;
   if (path === "/api/settings" && !(interval(data.interval) && interval(data.idle_interval)
@@ -1512,7 +1522,8 @@ function card(s) {
   const virt = i.virt==="none" ? "物理机" : /^(kvm|lxc|qemu)$/i.test(i.virt) ? i.virt.toUpperCase() : i.virt;
   const specs = [shortOs(i.os),virt,i.arch].filter(Boolean).join(" · ");
   const reset = k.daysLeft !== null ? `${k.daysLeft} 天后重置` : "手动重置";
-  const update = META.agent?.local_only ? "请使用本地包中的 install.sh 和 agent.sh 更新，详见 README" : "在这台 VPS 上运行仓库里的 update.sh 升级";
+  const update = META.agent?.local_only ? "请使用本地包中的 install.sh 和 agent.sh 更新，详见 README" :
+    canEnroll() ? "打开这台服务器的「设置」，复制升级命令并在 VPS 上执行" : "在这台 VPS 上运行仓库里的 update.sh 升级";
   const load = y?.load?.map(v => v == null ? "–" : v.toFixed(2)).join(" / ") || "—";
   const swap = hasUsage(y?.swap_used,y?.swap_total) ? " · Swap "+Math.round(pctOf(y.swap_used,y.swap_total))+"%" : y?.swap_total===0 ? " · 无 Swap" : "";
   const quota = k.quota>0 ? quotaText(k.c.used,s.quota_gb) : fb(k.c.used)+" / ∞";
@@ -2382,9 +2393,11 @@ function statWells(items) {
 }
 
 /* ---------- 侧滑面板 ---------- */
-let detailSeq = 0, sheetTrigger = null;
+let detailSeq = 0, sheetTrigger = null, clearEnroll = null;
 function invalidateDetail() {
   ++detailSeq;
+  clearEnroll?.();
+  clearEnroll = null;
   for (const controller of detailReads) controller.abort();
   detailReads.clear();
 }
@@ -2565,7 +2578,7 @@ async function loadCharts() {
   lastCharts = Date.now();
   if (!pts.length) {
     $("#charts").innerHTML = `<div class="card empty">${rng === "live"
-      ? "暂无监控数据。新版 Agent 上报一两次后这里就会出现图表；旧版 Agent 需要在 VPS 上重新运行一次安装命令。"
+      ? "暂无监控数据。新版 Agent 上报一两次后这里就会出现图表。旧版 Agent 请按「设置」中的说明升级。"
       : "这个时间范围内的数据还不够，Agent 运行几分钟后就会出现。"}</div>`;
     return;
   }
@@ -2930,7 +2943,7 @@ function installCmd(token) {
   ].join("\n");
   return [
     `( f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; ` +
-      dlCmd('"$f"', `https://raw.githubusercontent.com/${a.repo}/${a.commit}/install.sh`) + " &&",
+      `u=https://raw.githubusercontent.com/${a.repo}/${a.commit}/install.sh; ` + dlCmd('"$f"', '"$u"') + " &&",
     `echo "${a.install_sha256}  $f" | sha256sum -c - && sh "$f" --ref ${a.commit} --server '${b}' --token ${token} --interval ${META.interval || 3}`,
     ")",
   ].join("\n");
@@ -2985,35 +2998,60 @@ function mirrorCmd(token) {
   sh "$d/install.sh" --agent-file "$d/agent.sh" ${args}
 )`;
 }
+function offlineInstallCmd(token) {
+  return `cd /root && echo "${META.agent.install_sha256}  install.sh" | sha256sum -c - && sh install.sh --agent-file agent.sh --server '${META.base_url}' --token ${token} --interval ${META.interval || 3} && rm -f install.sh agent.sh`;
+}
 function altInstallHtml(token) {
-  const b = META.base_url, a = META.agent;
+  const a = META.agent;
   if (!a || a.local_only) return "";
-  const raw = `https://raw.githubusercontent.com/${a.repo}/${a.commit}`, iv = META.interval || 3;
+  const raw = `https://raw.githubusercontent.com/${a.repo}/${a.commit}`, short = canEnroll();
   const dl = `curl -fsSLO ${raw}/install.sh\ncurl -fsSLO ${raw}/agent.sh`;
-  const off = `cd /root && echo "${a.install_sha256}  install.sh" | sha256sum -c - && sh install.sh --agent-file agent.sh --server '${b}' --token ${token} --interval ${iv} && rm -f install.sh agent.sh`;
-  return `<details class="alt">
-    <summary>VPS 连不上 GitHub？</summary>
-    <p class="hint"><b>方法一：手动上传（完全不需要访问 GitHub）</b><br>① 在能访问 GitHub 的机器上（比如面板机器）下载这两个文件：</p>
+  const manual = `
+    <p class="hint">① 在能访问 GitHub 的机器上（比如面板机器）下载这两个文件：</p>
     <pre class="cmd" id="altDl">${esc(dl)}</pre>
     <p class="hint">② 把 <code>install.sh</code> 和 <code>agent.sh</code> 传到 VPS 的 <code>/root/</code>，例如 <code>scp install.sh agent.sh root@VPS地址:/root/</code><br>③ 在 VPS 上用 root 运行：</p>
-    <pre class="cmd" id="altOff">${esc(off)}</pre>
-    <div class="actions"><button class="btn" data-copy="altOff">复制第 ③ 步命令</button></div>
-    <p class="hint" style="margin-top:14px"><b>方法二：经镜像下载（自动切换）</b></p>
-    <p class="hint">${MIRRORS.map(url=>url.split("/")[2]).join(" → ")} → GitHub 直连。每个文件单独重试，下载失败或 SHA256 不匹配时切换来源。</p>
+    <pre class="cmd" id="altOff">${esc(offlineInstallCmd(token))}</pre>
+    <div class="actions"><button class="btn" data-copy="altOff">复制第 ③ 步命令</button></div>`;
+  const full = `
+    <p class="hint">镜像安装长命令含本机长期 Token，请勿分享。批量升级长命令不含 Token，沿用各台机器的原配置。</p>
     <div class="actions">
-      <button class="btn primary" data-copy="altMir">复制镜像安装命令</button>
-      <button class="btn" data-copy="altUpgrade">复制批量升级命令</button>
+      <button class="btn" data-copy="altMir">复制镜像安装长命令</button>
+      <button class="btn" data-copy="altUpgrade">复制批量升级长命令</button>
     </div>
-    <p class="hint">安装命令仅供这台 VPS 使用。批量升级命令不含 Token，适用于已安装 Agent 的机器，沿用各自配置。</p>
     <details class="alt"><summary>查看镜像安装命令</summary>
       <pre class="cmd" id="altMir">${esc(mirrorCmd(token))}</pre>
     </details>
     <details class="alt"><summary>查看批量升级命令</summary>
       <pre class="cmd" id="altUpgrade">${esc(mirrorCmd(null))}</pre>
-    </details>
+    </details>`;
+  const title = "方法一：手动上传（完全不需要访问 GitHub）";
+  return `<details class="alt">
+    <summary>VPS 连不上 GitHub？</summary>
+    ${short ? `<details class="alt"><summary>${title}</summary>${manual}</details>` : `<p class="hint"><b>${title}</b></p>${manual}`}
+    <p class="hint" style="margin-top:14px"><b>方法二：经镜像下载（自动切换）</b></p>
+    <p class="hint">${MIRRORS.map(url=>url.split("/")[2]).join(" → ")} → GitHub 直连${short ? " → 安装站" : ""}。每个文件单独重试，下载失败或 SHA256 不匹配时切换来源。</p>
+    ${short ? `
+      <div class="enroll-row">
+        <pre class="cmd" id="mirrorInstall"></pre>
+        <button class="btn primary" id="mirrorInstallCopy">复制镜像安装命令</button>
+      </div>
+      <p class="hint">按终端提示粘贴上方的配对信息。注册码只发给面板。</p>
+      <button class="btn" id="mirrorPair">前往生成注册码</button>
+      <div class="enroll-row">
+        <pre class="cmd" id="mirrorUpgrade"></pre>
+        <button class="btn" id="mirrorUpgradeCopy">复制批量升级命令</button>
+      </div>
+      <p class="hint">升级沿用各台 VPS 的原配置，无需配对。</p>
+      <details class="alt"><summary>安装站不可用？查看镜像长命令</summary>${full}</details>` : full}
   </details>`;
 }
 function fillAltInstall(el, token) {
+  // 重置 Token 仅需替换包含它的两条长命令，保留镜像入口和 wget 选择。
+  if (el.querySelector("#altOff")) {
+    el.querySelector("#altOff").textContent = offlineInstallCmd(token);
+    el.querySelector("#altMir").textContent = mirrorCmd(token);
+    return;
+  }
   el.innerHTML = altInstallHtml(token);
   el.querySelectorAll("[data-copy]").forEach(btn => btn.onclick = () => {
     const pre = el.querySelector("#" + btn.dataset.copy);
@@ -3021,7 +3059,7 @@ function fillAltInstall(el, token) {
   });
 }
 // navigator.clipboard 只在 HTTPS 或 localhost 下可用；用 IP:端口 访问时退回到 execCommand
-function copyText(t, source) {
+function copyText(t, source, message = "已复制命令") {
   const fallback = () => {
     const ta = document.createElement("textarea");
     ta.value = t; ta.setAttribute("readonly", "");
@@ -3034,7 +3072,7 @@ function copyText(t, source) {
     return ok;
   };
   const done = ok => {
-    if (ok) return toast("已复制命令");
+    if (ok) return toast(message);
     const pre = source || $("#cmd");
     if (source) {
       const details = source.closest("details");
@@ -3042,26 +3080,162 @@ function copyText(t, source) {
       source.scrollIntoView({block:"nearest"});
     }
     if (pre) { const r = document.createRange(); r.selectNodeContents(pre); const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r); }
-    toast("浏览器不允许自动复制，已帮你选中命令，请长按或 Ctrl+C 复制");
+    toast("浏览器不允许自动复制，已帮你选中内容，请长按或 Ctrl+C 复制");
   };
   if (navigator.clipboard && window.isSecureContext)
     navigator.clipboard.writeText(t).then(() => done(true), () => done(fallback()));
   else done(fallback());
 }
 
+// 短命令直接拼入 shell，只允许 HTTPS 地址、安全路径和不带路径的面板域名。
+function canEnroll() {
+  return !!META.agent && !META.agent.local_only &&
+    /^https:\/\/[A-Za-z0-9.-]+(?::\d{1,5})?(?:\/[A-Za-z0-9._~-]+)*$/.test(META.install_base) &&
+    /^https:\/\/[A-Za-z0-9.-]+(?::\d{1,5})?$/.test(META.base_url);
+}
+function installHtml(token, added = false) {
+  const short = canEnroll();
+  const done = added ? '<button class="btn" id="doneBtn">完成</button>' : "";
+  const source = META.agent?.local_only ? "本地版使用随包脚本" :
+    `脚本从 GitHub 固定提交 <code>${esc((META.agent?.commit || "").slice(0, 7))}</code> 下载`;
+  const options = `<p class="hint" style="margin-top:10px">${source}，install.sh 和 agent.sh 都会先校验 SHA256，不一致就中止。默认自动检测默认路由网卡；使用上方直连命令时，指定网卡可在第二行末尾加 <code>--iface eth0</code>。</p>`;
+  const full = `
+    <pre class="cmd" id="cmd">${esc(installCmd(token))}</pre>
+    <div class="actions">
+      <button class="btn${added && !short ? " primary" : ""}" id="copyBtn">${short ? "复制完整命令" : "复制命令"}</button>
+      ${added ? (short ? "" : done) : '<button class="btn" id="tokenBtn">重新生成 Token</button>'}
+    </div>
+    ${short ? "" : '<div id="altBox"></div>'}
+    ${META.agent && (!added || short) ? options : ""}`;
+  if (!short) return META.agent && !META.agent.local_only
+    ? '<p class="hint">短命令未启用，当前使用完整校验命令。请确认面板使用 HTTPS，并通过 --install-base 配置已发布的安装站。</p>' + full
+    : full;
+  return `
+    <div class="enroll-info">
+      <b>安装 Agent</b>
+      <label><input type="checkbox" id="enrollWget">使用 wget</label>
+    </div>
+    <div class="enroll-row">
+      <pre class="cmd" id="shortInstall"></pre>
+      <button class="btn primary" id="shortInstallCopy">复制安装命令</button>
+    </div>
+    <p class="hint">执行后，按终端提示粘贴整行配对信息。</p>
+    <div class="enroll-row">
+      <pre class="cmd" id="pairInfo" hidden></pre>
+      <button class="btn" id="pairCopy" hidden>复制配对信息</button>
+    </div>
+    <div class="enroll-info">
+      <span class="hint num" id="enrollStatus">生成新码会使这台服务器的旧注册码失效。</span>
+      <button class="btn" id="enrollBtn">生成注册码</button>
+    </div>
+    <details class="alt" id="enrollAuto" hidden><summary>无人值守安装（含一次性注册码）</summary>
+      <pre class="cmd" id="enrollCmd" hidden></pre>
+      <button class="btn" id="enrollCopy" hidden>复制单行安装命令</button>
+    </details>
+    <div class="enroll-group">
+      <b>升级 Agent</b>
+      <div class="enroll-row">
+        <pre class="cmd" id="shortUpgrade"></pre>
+        <button class="btn" id="shortUpgradeCopy">复制升级命令</button>
+      </div>
+      <p class="hint">保留各台 VPS 的原配置，可批量执行，无需注册码。</p>
+    </div>
+    <p class="hint enroll-note">短命令会以 root 执行来自 <b>${esc(META.install_base)}</b> 的脚本，请确认信任此安装站。</p>
+    <div id="altBox"></div>
+    <details class="alt"><summary>备用长命令 · 直连安装与完整校验</summary>
+      <p class="hint">以下安装命令包含这台服务器的长期 Token，请勿分享。</p>
+      ${full}
+    </details>
+    ${added ? `<div class="actions enroll-group">${done}</div>` : ""}`;
+}
+function bindInstall(s, bindAction) {
+  fillAltInstall($("#altBox"), s.token);
+  $("#copyBtn").onclick = () => copyText($("#cmd").textContent);
+  if (!canEnroll()) return;
+  const seq = detailSeq, base = META.install_base, host = META.base_url.slice(8);
+  const install = $("#shortInstall"), upgrade = $("#shortUpgrade");
+  const mirrorInstall = $("#mirrorInstall"), mirrorUpgrade = $("#mirrorUpgrade"), mirrorPair = $("#mirrorPair");
+  const pair = $("#pairInfo"), pairCopy = $("#pairCopy"), auto = $("#enrollAuto");
+  const btn = $("#enrollBtn"), copy = $("#enrollCopy"), useWget = $("#enrollWget");
+  const status = $("#enrollStatus"), pre = $("#enrollCmd");
+  let code = "", expires = 0, timer = null;
+  const clear = (message = "") => {
+    if (timer !== null) clearInterval(timer);
+    timer = null;
+    code = pre.textContent = pair.textContent = "";
+    pair.hidden = pairCopy.hidden = auto.hidden = pre.hidden = copy.hidden = true;
+    auto.open = false;
+    btn.textContent = "生成注册码";
+    mirrorPair.textContent = "前往生成注册码";
+    status.textContent = message;
+  };
+  clearEnroll = clear;
+  const tick = () => {
+    const left = Math.ceil((expires - Date.now()) / 1000);
+    if (left <= 0) { clear("注册码已过期，请重新生成。"); return false; }
+    status.textContent = `注册码仅可用一次，${pad(Math.floor(left / 60))}:${pad(left % 60)} 后过期`;
+    return true;
+  };
+  const render = () => {
+    const download = useWget.checked ? "wget -qO- --https-only" : "curl -fsS";
+    install.textContent = `${download} ${base}/a | sh`;
+    upgrade.textContent = `${download} ${base}/u | sh`;
+    mirrorInstall.textContent = `${download} ${base}/ma | sh`;
+    mirrorUpgrade.textContent = `${download} ${base}/mu | sh`;
+    if (!code || !tick()) return;
+    pair.textContent = `${host} ${code}`;
+    pre.textContent = `${install.textContent} -s -- ${pair.textContent}`;
+    pair.hidden = pairCopy.hidden = auto.hidden = pre.hidden = copy.hidden = false;
+    btn.textContent = "重新生成";
+    mirrorPair.textContent = "复制配对信息";
+  };
+  render();
+  useWget.onchange = render;
+  $("#shortInstallCopy").onclick = () => copyText(install.textContent, install);
+  $("#shortUpgradeCopy").onclick = () => copyText(upgrade.textContent, upgrade);
+  $("#mirrorInstallCopy").onclick = () => copyText(mirrorInstall.textContent, mirrorInstall);
+  $("#mirrorUpgradeCopy").onclick = () => copyText(mirrorUpgrade.textContent, mirrorUpgrade);
+  mirrorPair.onclick = () => {
+    if (code && tick()) return copyText(pair.textContent, pair, "已复制配对信息");
+    btn.scrollIntoView({block:"center"});
+    btn.focus();
+  };
+  pairCopy.onclick = () => { if (code && tick()) copyText(pair.textContent, pair, "已复制配对信息"); };
+  copy.onclick = () => { if (code && tick()) copyText(pre.textContent, pre); };
+  const generate = async () => {
+    if (seq !== detailSeq) return;
+    clear("正在生成注册码…");
+    const start = Date.now();
+    try {
+      const r = await api(`/api/servers/${s.id}/enroll`, {method: "POST"});
+      if (seq !== detailSeq) return;
+      code = r.code;
+      expires = start + r.expires_in * 1000;
+      render();
+      if (code) timer = setInterval(tick, 1000);
+    } catch (err) {
+      if (seq === detailSeq) clear(`${err.message}。请重试或使用备用长命令。`);
+    }
+  };
+  if (bindAction) {
+    // 与重置 Token、删除和保存共用表单锁，不在打开设置时替换已复制的注册码。
+    bindAction("#enrollBtn", generate);
+  } else {
+    btn.onclick = async () => {
+      if (btn.disabled) return;
+      btn.disabled = true;
+      try { await generate(); } finally { btn.disabled = false; }
+    };
+    return btn.onclick();
+  }
+}
+
 function tabSettings(s, current) {
   $("#tabBody").innerHTML = `
     <div class="card">${serverForm(s)}</div>
     <div class="card">
-      <h3>安装 Agent</h3>
-      <p class="hint">在这台 VPS 上用 root 运行：</p>
-      <pre class="cmd" id="cmd">${esc(installCmd(s.token))}</pre>
-      <div class="actions">
-        <button class="btn" id="copyBtn">复制命令</button>
-        <button class="btn" id="tokenBtn">重新生成 Token</button>
-      </div>
-      <div id="altBox"></div>
-      <p class="hint" style="margin-top:10px">${META.agent?.local_only ? "本地版使用随包脚本" : `脚本从 GitHub 固定提交 <code>${esc((META.agent?.commit || "").slice(0, 7))}</code> 下载`}，install.sh 和 agent.sh 都会先校验 SHA256，不一致就中止。默认自动检测默认路由网卡；使用上方直连命令时，指定网卡可在第二行末尾加 <code>--iface eth0</code>。</p>
+      ${canEnroll() ? "" : '<h3>安装 Agent</h3><p class="hint">在这台 VPS 上用 root 运行：</p>'}
+      ${installHtml(s.token)}
     </div>
     <div class="card">
       <h3>危险操作</h3>
@@ -3076,10 +3250,10 @@ function tabSettings(s, current) {
     await api(`/api/servers/${s.id}`, {method: "PUT", body: JSON.stringify(d)});
     await loadGroups(); if (current()) { toast("已保存设置"); renderDetail(); }
   }, s);
-  fillAltInstall($("#altBox"), s.token);
-  $("#copyBtn").onclick = () => copyText($("#cmd").textContent);
+  bindInstall(s, bindAction);
   bindAction("#tokenBtn", async () => {
-    if (!current() || !confirm("重新生成后，旧 Token 立即失效，需要在 VPS 上重新运行安装命令。继续？")) return;
+    if (!current() || !confirm("重新生成后，旧 Token 和未使用的注册码立即失效，需要在 VPS 上重新运行安装命令。继续？")) return;
+    clearEnroll?.("如需重新配对，请生成新注册码。");
     const r = await api(`/api/servers/${s.id}/token`, {method: "POST"});
     if (!current()) return;
     $("#cmd").textContent = installCmd(r.token); fillAltInstall($("#altBox"), r.token); toast("已重新生成 Token");
@@ -3105,13 +3279,11 @@ function openAdd() {
     if (!current()) return;
     $("#addBody").innerHTML = `
       <h3>已新增“${esc(d.name)}”</h3>
-      <p class="hint">在这台 VPS 上用 root 运行以下命令，大约一分钟后开始出现数据：</p>
-      <pre class="cmd" id="cmd">${esc(installCmd(r.token))}</pre>
-      <div class="actions"><button class="btn primary" id="copyBtn">复制命令</button><button class="btn" id="doneBtn">完成</button></div>
-      <div id="altBox" style="margin-top:14px"></div>`;
-    fillAltInstall($("#altBox"), r.token);
-    $("#copyBtn").onclick = () => copyText($("#cmd").textContent);
+      <p class="hint">在这台 VPS 上用 root 执行安装命令，大约一分钟后开始出现数据。</p>
+      ${installHtml(r.token, true)}`;
+    $("#panel").scrollTop = 0;
     $("#doneBtn").onclick = closeSheet;
+    await bindInstall(r);
   });
 }
 
@@ -3220,7 +3392,7 @@ function renderLatency() {
     </div>
     ${anyData ? `<div class="card"><div class="chart-title"><b>延迟（ms）</b></div><div id="latChart"></div><div class="lat-tip num" id="latTip"></div></div>
       <div class="card"><div class="chart-title"><b>丢包率（%）</b></div><div id="lossChart"></div></div>`
-    : `<div class="card empty">还没有数据。Agent 收到测试目标后会按设定的间隔开始测量，一两分钟后这里就会出现曲线。<br>如果一直没有，请在这台 VPS 上重新运行一次安装命令，把 Agent 更新到支持延迟监测的版本。</div>`}`;
+    : `<div class="card empty">还没有数据。Agent 收到测试目标后会按设定的间隔开始测量，一两分钟后这里就会出现曲线。<br>如果一直没有，请按「设置」中的说明升级这台 VPS 的 Agent。</div>`}`;
   el.querySelectorAll(".lat-card").forEach(b => b.onclick = () => {
     const id = +b.dataset.id; LAT.hidden.has(id) ? LAT.hidden.delete(id) : LAT.hidden.add(id); renderLatency();
   });
