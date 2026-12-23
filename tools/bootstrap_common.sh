@@ -10,7 +10,7 @@ agent_setup() {
 }
 
 fetch() {
-  if command -v curl >/dev/null 2>&1; then
+  if [ "${VT_DOWNLOADER:-}" != wget ] && command -v curl >/dev/null 2>&1; then
     curl -qfsSL --proto '=https' --connect-timeout 5 -m 20 -o "$2" "$1"
   else
     wget -q --https-only -T 15 -t 1 -O "$2" "$1"
@@ -37,7 +37,7 @@ verified() {
 
 agent_download() {
   d=$(mktemp -d)
-  trap 'rm -f "$d/install.sh" "$d/agent.sh" "$d/reply" "$d/request"; rmdir "$d"' EXIT
+  trap 'rm -f "$d/install.sh" "$d/agent.sh" "$d/reply" "$d/request" "$d/headers"; rmdir "$d"' EXIT
   verified install.sh "$ih"
   verified agent.sh "$ah"
 }

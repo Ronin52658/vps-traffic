@@ -2423,6 +2423,8 @@ function hideSheet() {
   if (cancelOrderDrag) cancelOrderDrag();
   invalidateDetail();
   $("#sheet").classList.remove("open"); document.body.style.overflow = ""; CUR = null;
+  // 安装命令含长期 Token，关闭或登录过期时不把它留在隐藏的侧栏里。
+  $("#panel").textContent = "";
   $("#mainView").inert = false;
   const trigger = sheetTrigger;
   sheetTrigger = null;
@@ -2460,9 +2462,16 @@ function detailHead(s) {
 }
 async function updateDetailHead() {
   const id = CUR, seq = detailSeq;
+  const previousCmd = TAB === "settings" ? $("#cmd")?.textContent : null;
   const s = await api(`/api/servers/${id}`);
-  if (id !== CUR || seq !== detailSeq || !$("#dHead")) return;
+  if (id !== CUR || s.id !== id || seq !== detailSeq || !$("#dHead")) return;
   $("#dHead").innerHTML = detailHead(s);
+  // 其他页面可能重置了 Token。忽略本页操作期间返回的旧快照，不重绘未保存的表单。
+  if (previousCmd && $("#cmd")?.textContent === previousCmd && !$("#tokenBtn").disabled &&
+      installCmd(s.token) !== previousCmd) {
+    clearEnroll?.("Token 已更换，如需重新配对，请生成新注册码。");
+    refreshInstallCommands(s.token);
+  }
   const led = $("#panel .panel-top .led"); if (led) led.className = "led" + (s.online ? " on" : "");
   if (TAB === "monitor" && $("#mInfo")) {
     $("#mInfo").innerHTML = monitorInfo(s);
@@ -3058,6 +3067,11 @@ function fillAltInstall(el, token) {
     copyText(pre.textContent, pre);
   });
 }
+function refreshInstallCommands(token) {
+  if (!$("#cmd")) return;
+  $("#cmd").textContent = installCmd(token);
+  fillAltInstall($("#altBox"), token);
+}
 // navigator.clipboard 只在 HTTPS 或 localhost 下可用；用 IP:端口 访问时退回到 execCommand
 function copyText(t, source, message = "已复制命令") {
   const fallback = () => {
@@ -3096,6 +3110,10 @@ function canEnroll() {
 function installHtml(token, added = false) {
   const short = canEnroll();
   const done = added ? '<button class="btn" id="doneBtn">完成</button>' : "";
+  const rotate = '<button class="btn" id="tokenBtn">重新生成 Token</button>';
+  if (!META.agent) return `
+    <p class="hint">Agent 固定版本缺失或无效，请检查面板的 agent_pin.json 并重启面板后再获取安装命令。</p>
+    <div class="actions">${added ? done : rotate}</div>`;
   const source = META.agent?.local_only ? "本地版使用随包脚本" :
     `脚本从 GitHub 固定提交 <code>${esc((META.agent?.commit || "").slice(0, 7))}</code> 下载`;
   const options = `<p class="hint" style="margin-top:10px">${source}，install.sh 和 agent.sh 都会先校验 SHA256，不一致就中止。默认自动检测默认路由网卡；使用上方直连命令时，指定网卡可在第二行末尾加 <code>--iface eth0</code>。</p>`;
@@ -3103,7 +3121,7 @@ function installHtml(token, added = false) {
     <pre class="cmd" id="cmd">${esc(installCmd(token))}</pre>
     <div class="actions">
       <button class="btn${added && !short ? " primary" : ""}" id="copyBtn">${short ? "复制完整命令" : "复制命令"}</button>
-      ${added ? (short ? "" : done) : '<button class="btn" id="tokenBtn">重新生成 Token</button>'}
+      ${added ? (short ? "" : done) : rotate}
     </div>
     ${short ? "" : '<div id="altBox"></div>'}
     ${META.agent && (!added || short) ? options : ""}`;
@@ -3149,6 +3167,7 @@ function installHtml(token, added = false) {
     ${added ? `<div class="actions enroll-group">${done}</div>` : ""}`;
 }
 function bindInstall(s, bindAction) {
+  if (!META.agent) return;
   fillAltInstall($("#altBox"), s.token);
   $("#copyBtn").onclick = () => copyText($("#cmd").textContent);
   if (!canEnroll()) return;
@@ -3177,14 +3196,18 @@ function bindInstall(s, bindAction) {
     return true;
   };
   const render = () => {
-    const download = useWget.checked ? "wget -qO- --https-only" : "curl -fsS";
-    install.textContent = `${download} ${base}/a | sh`;
-    upgrade.textContent = `${download} ${base}/u | sh`;
-    mirrorInstall.textContent = `${download} ${base}/ma | sh`;
-    mirrorUpgrade.textContent = `${download} ${base}/mu | sh`;
+    // 下载完整且非空才交给 sh；无人值守时显式传入 $0，保留域名和注册码的位置。
+    const download = useWget.checked ? "wget -qO- -T20 -t1 --max-redirect=0" : "curl -qfsSm30";
+    const env = useWget.checked ? "VT_DOWNLOADER=wget " : "";
+    const command = (path, args = "") =>
+      `(s=$(${download} ${base}/${path}) && ${env}sh -c "\${s:?}"${args})`;
+    install.textContent = command("a");
+    upgrade.textContent = command("u");
+    mirrorInstall.textContent = command("ma");
+    mirrorUpgrade.textContent = command("mu");
     if (!code || !tick()) return;
     pair.textContent = `${host} ${code}`;
-    pre.textContent = `${install.textContent} -s -- ${pair.textContent}`;
+    pre.textContent = command("a", " sh " + pair.textContent);
     pair.hidden = pairCopy.hidden = auto.hidden = pre.hidden = copy.hidden = false;
     btn.textContent = "重新生成";
     mirrorPair.textContent = "复制配对信息";
@@ -3234,7 +3257,8 @@ function tabSettings(s, current) {
   $("#tabBody").innerHTML = `
     <div class="card">${serverForm(s)}</div>
     <div class="card">
-      ${canEnroll() ? "" : '<h3>安装 Agent</h3><p class="hint">在这台 VPS 上用 root 运行：</p>'}
+      ${canEnroll() ? "" : '<h3>安装 Agent</h3>'}
+      ${META.agent && !canEnroll() ? '<p class="hint">在这台 VPS 上用 root 运行：</p>' : ""}
       ${installHtml(s.token)}
     </div>
     <div class="card">
@@ -3256,7 +3280,7 @@ function tabSettings(s, current) {
     clearEnroll?.("如需重新配对，请生成新注册码。");
     const r = await api(`/api/servers/${s.id}/token`, {method: "POST"});
     if (!current()) return;
-    $("#cmd").textContent = installCmd(r.token); fillAltInstall($("#altBox"), r.token); toast("已重新生成 Token");
+    refreshInstallCommands(r.token); toast("已重新生成 Token");
   }, true);
   bindAction("#resetBtn", async () => {
     if (!current() || !confirm(`立即重置“${s.name}”的流量？当前周期会保存到历史。`)) return;
@@ -3279,7 +3303,7 @@ function openAdd() {
     if (!current()) return;
     $("#addBody").innerHTML = `
       <h3>已新增“${esc(d.name)}”</h3>
-      <p class="hint">在这台 VPS 上用 root 执行安装命令，大约一分钟后开始出现数据。</p>
+      ${META.agent ? '<p class="hint">在这台 VPS 上用 root 执行安装命令，大约一分钟后开始出现数据。</p>' : ""}
       ${installHtml(r.token, true)}`;
     $("#panel").scrollTop = 0;
     $("#doneBtn").onclick = closeSheet;

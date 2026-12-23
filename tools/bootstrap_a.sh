@@ -27,18 +27,30 @@ agent_main() {
   server="https://$1"
   # 先下载并验证，断网或镜像损坏不消耗注册码。
   agent_download
-  printf '{"code":"%s"}' "$2" > "$d/request"
+  # 新面板会在核销前拒绝版本冲突；旧面板仍需在响应后检查。
+  printf '{"code":"%s","commit":"%s","install_sha256":"%s"}' "$2" "$ref" "$ih" > "$d/request"
+  status=""
   enroll() {
-    if command -v curl >/dev/null 2>&1; then
-      status=$(curl -qfsS --connect-timeout 5 -m 20 -H 'Content-Type: application/json' \
+    if [ "${VT_DOWNLOADER:-}" != wget ] && command -v curl >/dev/null 2>&1; then
+      status=$(curl -qsS --connect-timeout 5 -m 20 -H 'Content-Type: application/json' \
         --data-binary "@$d/request" -o "$d/reply" -w '%{http_code}' "$server/api/enroll") || return 1
       [ "$status" = 200 ]
     else
-      wget -q --https-only --max-redirect=0 -T 20 -t 1 --header='Content-Type: application/json' \
-        --post-file="$d/request" -O "$d/reply" "$server/api/enroll"
+      wget -q --server-response --https-only --max-redirect=0 -T 20 -t 1 --header='Content-Type: application/json' \
+        --post-file="$d/request" -O "$d/reply" "$server/api/enroll" 2>"$d/headers" || {
+          status=$(awk '$1 ~ /^HTTP\// {s=$2} END {print s}' "$d/headers")
+          return 1
+        }
     fi
   }
-  enroll || { echo '注册失败，请检查面板连接及注册码，必要时重新生成' >&2; exit 1; }
+  if ! enroll; then
+    case "$status" in
+      409) echo '安装站与面板版本不一致，请同步版本或使用完整校验命令' >&2 ;;
+      429) echo '注册请求过多，请稍后再试' >&2 ;;
+      *) echo '注册失败，请检查面板连接及注册码，必要时重新生成' >&2 ;;
+    esac
+    exit 1
+  fi
   IFS=' ' read -r token interval commit expected extra < "$d/reply" || exit 1
   [ -z "$extra" ] && [ "$commit" = "$ref" ] && [ "$expected" = "$ih" ] || {
     echo '面板与安装站版本不一致，请改用完整校验命令' >&2; exit 1

@@ -120,6 +120,7 @@ printf '%s' "$LISTEN" | grep -Eq '^[0-9A-Fa-f.:]+$' || { echo "--listen 格式�
 # 在覆盖配置和重启之前，按服务端实际使用的解析规则检查参数。
 python3 - "$PORT" "$LISTEN" "$PROXIES" "$TZNAME" "$PUBLIC_URL" <<'PY'
 import ipaddress
+import re
 import sys
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -127,7 +128,12 @@ port, listen, proxies, tz, url = sys.argv[1:]
 if not 1 <= int(port) <= 65535:
     sys.exit("--port 须在 1–65535 之间")
 host = url.removeprefix("https://")
-if ":" in host and not 1 <= int(host.rsplit(":", 1)[1]) <= 65535:
+name, sep, url_port = host.partition(":")
+name = name.removesuffix(".")
+if len(name) > 253 or any(not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", label)
+                          for label in name.split(".")):
+    sys.exit("--domain 必须是有效的域名或 IPv4 地址")
+if sep and (not re.fullmatch("[0-9]{1,5}", url_port) or not 1 <= int(url_port) <= 65535):
     sys.exit("--domain 中的端口须在 1–65535 之间")
 try:
     ipaddress.ip_address(listen)

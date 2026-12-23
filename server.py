@@ -140,6 +140,11 @@ def _load_agent_pin():
             pin = json.load(f)
     except (OSError, ValueError) as e:
         print(f"[warn] 读取 agent_pin.json 失败：{e}")
+    if (not isinstance(pin, dict) or not isinstance(pin.get("local_only", False), bool)
+            or any(not isinstance(pin.get(k, ""), str)
+                   for k in ("repo", "commit", "install_sha256", "agent_sha256"))):
+        print("[warn] agent_pin.json 格式无效，面板不会生成安装命令")
+        return None
     repo = os.environ.get("VT_AGENT_REPO") or pin.get("repo", "")
     commit = (os.environ.get("VT_AGENT_COMMIT") or pin.get("commit", "")).lower()
     sha = (os.environ.get("VT_AGENT_INSTALL_SHA256") or pin.get("install_sha256", "")).lower()
@@ -1128,10 +1133,16 @@ def geo_lookup_async(sid, ip):
 
     def run():
         try:
+            # 任务开始前，节点可能已更换 IP 或切换为手动地区。
+            with txn() as conn:
+                if not conn.execute("SELECT 1 FROM servers WHERE id=? AND geo_ip=? AND country=''",
+                                    (sid, ip)).fetchone():
+                    return
             cc = _geo_query(ip)
             if cc:
                 with txn() as conn:
-                    conn.execute("UPDATE servers SET geo_ip=?, geo_country=? WHERE id=?", (ip, cc, sid))
+                    conn.execute("UPDATE servers SET geo_country=? WHERE id=? AND geo_ip=? AND country=''",
+                                 (cc, sid, ip))
             else:
                 _GEO_FAIL[ip] = time.time() + 3600
         finally:
@@ -1168,6 +1179,9 @@ def note_ip(conn, srv, ip, now, after_commit):
     v4 = str(a) if fam == "ip4" else (srv["ip4"] if srv["ip4"] and now - srv["ip4_at"] <= IP_FRESH else "")
     cand = v4 or str(a)
     if cand != srv["geo_ip"]:
+        # geo_ip 标记当前待识别或已识别的地址。旧地址的结果不能沿用到新地址。
+        conn.execute("UPDATE servers SET geo_ip=?, geo_country='' WHERE id=?", (cand, srv["id"]))
+    if not srv["country"] and (cand != srv["geo_ip"] or not srv["geo_country"]):
         after_commit.append(partial(geo_lookup_async, srv["id"], cand))
 
 
@@ -2688,7 +2702,13 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(403, {"error": "注册必须使用 HTTPS"})
         if enroll_limited(self.client_ip()):
             return self.send_json(429, {"error": "请求过于频繁，请稍后重试"})
-        data = redeem_enrollment(self.read_json().get("code"))
+        body = self.read_json()
+        # 旧版引导器只提交注册码。新版先核对安装版本，避免兑换后才发现安装站不同步。
+        if "commit" in body or "install_sha256" in body:
+            if (body.get("commit") != AGENT_PIN["commit"]
+                    or body.get("install_sha256") != AGENT_PIN["install_sha256"]):
+                return self.send_json(409, {"error": "面板与安装站版本不一致，注册码未兑换"})
+        data = redeem_enrollment(body.get("code"))
         if not data:
             return self.send_json(403, {"error": "注册码无效或已过期，请重新生成"})
         self.send_response(200)

@@ -24,6 +24,7 @@ jobs:
       - name: Test installers and build the public files
         run: |
           python3 tests/test_bootstrap.py
+          python3 tests/test_upgrade_regressions.py
           python3 tests/test_installers.py
           python3 tools/build_install_site.py https://ronin52658.github.io/vps-traffic --out "$RUNNER_TEMP/site"
           cd "$RUNNER_TEMP/site"

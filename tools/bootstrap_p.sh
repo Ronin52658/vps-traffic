@@ -28,7 +28,7 @@ panel_main() {
   d=$(mktemp -d)
   trap 'rm -rf "$d"' EXIT
   url="$base/panel-$hash.tar.gz"
-  if command -v curl >/dev/null 2>&1; then
+  if [ "${VT_DOWNLOADER:-}" != wget ] && command -v curl >/dev/null 2>&1; then
     curl -qfsS --connect-timeout 8 -m 90 -o "$d/panel.tar.gz" "$url"
   else
     wget -q --https-only -T 30 -t 2 -O "$d/panel.tar.gz" "$url"

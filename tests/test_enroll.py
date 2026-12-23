@@ -121,6 +121,19 @@ class EnrollmentTests(unittest.TestCase):
         with ThreadPoolExecutor(max_workers=6) as pool:
             self.assertEqual(sorted(pool.map(exchange, range(6))), [200] + [403]*5)
 
+    def test_wrong_install_version_does_not_consume_code(self):
+        code = self.issue()
+        version = {key: vt.AGENT_PIN[key] for key in ("commit", "install_sha256")}
+        for fields in ({"commit": version["commit"]}, {"install_sha256": version["install_sha256"]},
+                       dict(version, commit="invalid"), dict(version, install_sha256="invalid"),
+                       {"commit": None, "install_sha256": None}):
+            with self.subTest(fields=fields):
+                r = Request("/api/enroll", {"code": code, **fields})
+                self.assertEqual(r.status, 409)
+                self.assertNotIn(self.token, r.data)
+        self.assertEqual(Request("/api/enroll", {"code": code, **version}).status, 200)
+        self.assertEqual(redeem(code).status, 403)
+
     def test_expiration_rotation_and_deletion(self):
         code = self.issue()
         self.now.return_value += 600

@@ -69,7 +69,7 @@ def build(base, dest):
     dest.mkdir(parents=True, exist_ok=True)
     for name, data in files.items():
         (dest / name).write_bytes(data)
-    print(f"上传 {dest} 中的文件到 {base} 后可执行：\ncurl -fsS {base}/p | sh")
+    print(f'上传 {dest} 中的文件到 {base} 后可执行：\n(s=$(curl -qfsSm30 {base}/p) && sh -c "${{s:?}}")')
 
 
 if __name__ == "__main__":

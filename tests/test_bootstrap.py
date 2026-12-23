@@ -13,6 +13,7 @@ SHELL = [os.environ["BUSYBOX"], "sh"] if os.getenv("BUSYBOX") else ["sh"]
 BASE = "https://get.example.test/vt"
 PIN = json.loads(Path("agent_pin.json").read_text(encoding="utf8"))
 MOCK = r'''
+exec 3>&2
 id() { echo 0; }
 stty() {
   case "$1" in
@@ -26,7 +27,7 @@ systemctl() {
   echo ACTIVE
   [ "$MODE" != stopped ]
 }
-curl() { request "$@"; }
+curl() { [ "$VT_DOWNLOADER" != wget ] || exit 91; request "$@"; }
 wget() { request "$@"; }
 request() {
   out='' body=''
@@ -39,10 +40,14 @@ request() {
     esac
     shift
   done
-  echo "GET $url" >&2
+  echo "GET $url" >&3
   case "$url" in
     https://panel.test:8443/api/enroll)
-      [ "$(cat "$body")" = '{"code":"0123456789abcdefghij_-"}' ] || exit 82
+      [ "$(cat "$body")" = "$(printf '{"code":"0123456789abcdefghij_-","commit":"%s","install_sha256":"%s"}' "$REF" "$SHA")" ] || exit 82
+      if [ "$MODE" = conflict ]; then
+        echo '  HTTP/1.1 409 Conflict' >&2
+        echo 409; return 8
+      fi
       if [ "$MODE" = refused ]; then return 22; fi
       if [ "$MODE" = mismatch ]; then REF=wrong; fi
       echo "PRIVATE_agent_token_123 7 $REF $SHA" > "$out"
@@ -117,12 +122,10 @@ class BootstrapTests(unittest.TestCase):
             service.write_text("Environment=VT_INSTALL_BASE=off\n" if mode == "disabled" else "", encoding="utf8")
             source = source.replace("/etc/systemd/system/vps-traffic-panel.service", '"$TEST_UNIT"')
             args = "--domain panel.test --port 8888"
-        if wget:
-            source = source.replace("command -v curl", "false")
         script = MOCK + "\nset -- " + args + "\n" + source
         env = dict(os.environ, SITE=self.site.as_posix(), TMPDIR=self.tmp.as_posix(),
                    TTY=(self.folder / "tty").as_posix(), FORCE="1" if mode == "force" else "0",
-                   TEST_UNIT=(self.folder / "test.service").as_posix(),
+                   TEST_UNIT=(self.folder / "test.service").as_posix(), VT_DOWNLOADER="wget" if wget else "",
                    MODE=mode, RC=str(rc), REF=PIN["commit"], SHA=PIN["install_sha256"])
         p = subprocess.run(SHELL, input=script.encode(), stdout=subprocess.PIPE,
                            stderr=subprocess.STDOUT, env=env, timeout=15)
@@ -143,7 +146,7 @@ class BootstrapTests(unittest.TestCase):
         page = (self.site / "index.html").read_text(encoding="utf8")
         self.assertNotIn("@@", page)
         for entry in ("p", "a", "u", "ma", "mu"):
-            self.assertIn(f"curl -fsS {BASE}/{entry} | sh", page)
+            self.assertIn(f"curl -qfsSm30 {BASE}/{entry})", page)
             self.assertTrue((self.site / entry).read_bytes().startswith(b"#!/bin/sh\n"))
 
     def test_panel(self):
@@ -162,6 +165,8 @@ class BootstrapTests(unittest.TestCase):
         self.simulate("a", rc=42)
 
     def test_fail_closed(self):
+        for wget in (True, False):
+            self.assertIn("版本不一致", self.simulate("a", "conflict", wget=wget))
         self.assertNotIn("/api/enroll", self.simulate("a", "corrupt"))
         self.simulate("a", "mismatch")
         self.simulate("a", "refused")

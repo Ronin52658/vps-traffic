@@ -33,17 +33,17 @@ button:hover,button:focus-visible{background:#bff65a;color:#121711}
   <p>命令会下载并运行脚本。请确认信任本站后，在目标服务器上以 root 身份执行。</p>
   <h2>面板安装与升级</h2>
   <p>首次安装按提示配置域名和端口，升级时沿用原设置。</p>
-  <div class="row"><code>curl -fsS @@base@@/p | sh</code><button aria-label="复制面板安装与升级命令">复制</button></div>
+  <div class="row"><code>(s=$(curl -qfsSm30 @@base@@/p) &amp;&amp; sh -c "${s:?}")</code><button aria-label="复制面板安装与升级命令">复制</button></div>
   <h2>安装 Agent</h2>
   <p>在面板中新增服务器，复制配对信息，只在目标 VPS 的终端提示后粘贴。</p>
-  <div class="row"><code>curl -fsS @@base@@/a | sh</code><button aria-label="复制 Agent 安装命令">复制</button></div>
+  <div class="row"><code>(s=$(curl -qfsSm30 @@base@@/a) &amp;&amp; sh -c "${s:?}")</code><button aria-label="复制 Agent 安装命令">复制</button></div>
   <h2>升级 Agent</h2>
   <p>保留每台 VPS 的配置，无需重新配对，可批量执行。</p>
-  <div class="row"><code>curl -fsS @@base@@/u | sh</code><button aria-label="复制 Agent 升级命令">复制</button></div>
+  <div class="row"><code>(s=$(curl -qfsSm30 @@base@@/u) &amp;&amp; sh -c "${s:?}")</code><button aria-label="复制 Agent 升级命令">复制</button></div>
   <h2>镜像下载</h2>
   <p>GitHub 连接不稳定时可优先使用镜像。下载或校验失败时自动切换来源。</p>
-  <div class="row"><code>curl -fsS @@base@@/ma | sh</code><button>复制镜像安装命令</button></div>
-  <div class="row"><code>curl -fsS @@base@@/mu | sh</code><button>复制镜像升级命令</button></div>
+  <div class="row"><code>(s=$(curl -qfsSm30 @@base@@/ma) &amp;&amp; sh -c "${s:?}")</code><button>复制镜像安装命令</button></div>
+  <div class="row"><code>(s=$(curl -qfsSm30 @@base@@/mu) &amp;&amp; sh -c "${s:?}")</code><button>复制镜像升级命令</button></div>
 </main>
 <script>
 for (const button of document.querySelectorAll("button")) {

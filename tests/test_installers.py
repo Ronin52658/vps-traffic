@@ -119,6 +119,8 @@ class InstallerTests(unittest.TestCase):
 
     def test_invalid_settings_stop_before_install(self):
         for key, value in [("PORT","0"), ("PORT","65536"), ("DOMAIN","traffic.test:99999"),
+                           ("DOMAIN",".."), ("DOMAIN","-bad.example"), ("DOMAIN","api..test"),
+                           ("DOMAIN","a"*64 + ".example"), ("DOMAIN",".example.com"),
                            ("LISTEN","123.456.789.1"), ("PROXIES","10.0.0.0/72"),
                            ("TZNAME","Wrong/Timezone"), ("PASSWORD","abc1234"), ("PASSWORD","12345678\nx")]:
             with self.subTest(key=key, value=value):
