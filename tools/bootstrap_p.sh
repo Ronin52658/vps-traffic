@@ -35,12 +35,16 @@ panel_main() {
   fi
   echo "$hash  $d/panel.tar.gz" | sha256sum -c - || { echo '面板包校验失败，已中止' >&2; exit 1; }
   tar -xzf "$d/panel.tar.gz" -C "$d"
+  # 已设置的自定义站点和明确关闭的选项由安装器沿用，首次安装用当前入口。
+  if ! grep -q '^Environment=VT_INSTALL_BASE=.' /etc/systemd/system/vps-traffic-panel.service 2>/dev/null; then
+    set -- --install-base "$base" "$@"
+  fi
   for arg do
     if [ "$arg" = --ask-password ]; then
-      sh "$d/install_panel.sh" --install-base "$base" "$@" </dev/tty
+      sh "$d/install_panel.sh" "$@" </dev/tty
       return
     fi
   done
-  sh "$d/install_panel.sh" --install-base "$base" "$@"
+  sh "$d/install_panel.sh" "$@"
 }
 panel_main "$@"

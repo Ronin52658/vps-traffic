@@ -2,6 +2,7 @@
 # 面板一键部署 / 升级：在仓库目录里以 root 运行。面板强制 HTTPS，只能经反代（如 Nginx Proxy Manager）访问
 #   sh install_panel.sh --domain traffic.example.com [--port 8080] [--proxy 127.0.0.1,::1,172.16.0.0/12]
 #                       [--listen 0.0.0.0] [--cloudflare on] [--password 你的密码] [--tz Asia/Shanghai]
+#                       [--install-base https://get.example.com 或 off]
 #   --cloudflare on：域名开了 Cloudflare 代理（橙色云朵）时用，面板才能看到真实 IP
 #   升级时不用再写 --domain 等参数，沿用原来的设置
 #   sh install_panel.sh --password 新密码       （只想重设密码时也可以这样用）
@@ -56,19 +57,25 @@ command -v python3 >/dev/null 2>&1 || { apt-get update -qq && apt-get install -y
 python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' || { echo "需要 Python 3.9 以上"; exit 1; }
 
 # 升级时沿用原来的端口和时区（没有指定新值的话）
+DEFAULT_INSTALL_BASE=https://ronin52658.github.io/vps-traffic
 if [ -f "$SVC" ]; then
   [ -n "$PORT" ] || PORT=$(sed -n 's/^Environment=VT_PORT=//p' "$SVC" | head -1)
   [ -n "$TZNAME" ] || TZNAME=$(sed -n 's/^Environment=VT_TZ=//p' "$SVC" | head -1)
   [ -n "$PROXIES" ] || PROXIES=$(sed -n 's/^Environment=VT_TRUSTED_PROXIES=//p' "$SVC" | head -1)
   [ -n "$LISTEN" ] || LISTEN=$(sed -n 's/^Environment=VT_LISTEN=//p' "$SVC" | head -1)
   [ -n "$CF" ] || CF=$(sed -n 's/^Environment=VT_CLOUDFLARE=//p' "$SVC" | head -1)
-  [ -n "$INSTALL_BASE" ] || INSTALL_BASE=$(sed -n 's/^Environment=VT_INSTALL_BASE=//p' "$SVC" | head -1)
+  if [ -z "$INSTALL_BASE" ]; then
+    INSTALL_BASE=$(sed -n 's/^Environment=VT_INSTALL_BASE=//p' "$SVC" | head -1)
+    # 从正式版切到本地包或其他仓库时，重新判断默认站点是否适用。
+    [ "$INSTALL_BASE" != "$DEFAULT_INSTALL_BASE" ] || INSTALL_BASE=""
+  fi
   OLD_URL=$(sed -n 's/^Environment=VT_PUBLIC_URL=//p' "$SVC" | head -1)
   OLD_TG_TOKEN=$(sed -n 's/^Environment=VT_TG_TOKEN=//p' "$SVC" | head -1)
   OLD_TG_CHAT=$(sed -n 's/^Environment=VT_TG_CHAT=//p' "$SVC" | head -1)
 fi
 if [ "$INSTALL_BASE" = off ]; then
-  INSTALL_BASE=""
+  # 旧版未设置时也写入空值，所以显式关闭必须单独持久化。
+  echo "已选择关闭短命令"
 elif [ -n "$INSTALL_BASE" ]; then
   INSTALL_BASE=${INSTALL_BASE%/}
   VT_INSTALL_BASE="$INSTALL_BASE" python3 -I -B - "$SRC" <<'PY'
@@ -78,6 +85,14 @@ import server
 if not server.INSTALL_BASE:
     sys.exit("--install-base 需要有效的 HTTPS 安装站地址与已发布的 Agent 版本")
 PY
+elif VT_INSTALL_BASE="$DEFAULT_INSTALL_BASE" python3 -I -B - "$SRC" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import server
+sys.exit(0 if server.INSTALL_BASE else 1)
+PY
+then
+  INSTALL_BASE=$DEFAULT_INSTALL_BASE
 fi
 PORT=${PORT:-8080}
 TZNAME=${TZNAME:-Asia/Shanghai}

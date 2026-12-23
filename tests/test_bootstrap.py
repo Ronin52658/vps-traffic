@@ -113,12 +113,16 @@ class BootstrapTests(unittest.TestCase):
             source = source.replace("/opt/vps-traffic/agent.sh", "agent.sh" if current else "old-agent")
             args = ""
         else:
+            service = self.folder / "test.service"
+            service.write_text("Environment=VT_INSTALL_BASE=off\n" if mode == "disabled" else "", encoding="utf8")
+            source = source.replace("/etc/systemd/system/vps-traffic-panel.service", '"$TEST_UNIT"')
             args = "--domain panel.test --port 8888"
         if wget:
             source = source.replace("command -v curl", "false")
         script = MOCK + "\nset -- " + args + "\n" + source
         env = dict(os.environ, SITE=self.site.as_posix(), TMPDIR=self.tmp.as_posix(),
                    TTY=(self.folder / "tty").as_posix(), FORCE="1" if mode == "force" else "0",
+                   TEST_UNIT=(self.folder / "test.service").as_posix(),
                    MODE=mode, RC=str(rc), REF=PIN["commit"], SHA=PIN["install_sha256"])
         p = subprocess.run(SHELL, input=script.encode(), stdout=subprocess.PIPE,
                            stderr=subprocess.STDOUT, env=env, timeout=15)
@@ -126,7 +130,7 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual(list(self.tmp.iterdir()), [], log)
         self.assertNotIn("PRIVATE_agent_token", log)
         self.assertNotIn("0123456789abcdefghij_-", log)
-        if mode in ("ok", "fallback", "switch", "current", "force"):
+        if mode in ("ok", "fallback", "switch", "current", "force", "disabled"):
             self.assertEqual(p.returncode, rc, log)
         else:
             self.assertNotEqual(p.returncode, 0, log)
@@ -135,11 +139,19 @@ class BootstrapTests(unittest.TestCase):
             self.assertNotIn("UPGRADE", log)
         return log
 
+    def test_homepage(self):
+        page = (self.site / "index.html").read_text(encoding="utf8")
+        self.assertNotIn("@@", page)
+        for entry in ("p", "a", "u", "ma", "mu"):
+            self.assertIn(f"curl -fsS {BASE}/{entry} | sh", page)
+            self.assertTrue((self.site / entry).read_bytes().startswith(b"#!/bin/sh\n"))
+
     def test_panel(self):
         for wget in (True, False):
             log = self.simulate("p", wget=wget)
             self.assertIn(f"PANEL --install-base {BASE} --domain panel.test --port 8888", log)
         self.simulate("p", "corrupt")
+        self.assertIn("PANEL --domain panel.test --port 8888", self.simulate("p", "disabled"))
 
     def test_short_agent(self):
         for wget in (True, False):

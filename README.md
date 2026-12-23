@@ -29,13 +29,13 @@
 
 ### 1. 部署面板
 
-准备一个域名解析到反代所在的机器，在面板机器上以 root 运行。已有独立安装站时，可使用下面的短命令。下文的 `get.example.com` 都是占位地址，须换成[已发布的安装站](#发布短命令安装站)。
+准备一个域名解析到反代所在的机器，在面板机器上以 root 运行。下面的命令来自[项目安装站](https://ronin52658.github.io/vps-traffic/)，首次安装和升级共用同一条命令。
 
 ```sh
-curl -fsS https://get.example.com/p | sh
+curl -fsS https://ronin52658.github.io/vps-traffic/p | sh
 ```
 
-首次运行会从终端询问面板域名、监听端口和 Cloudflare 代理设置。无人值守时用 `curl -fsS https://get.example.com/p | sh -s -- --domain traffic.example.com`。升级时自动沿用原配置，并启用该安装站。此入口会下载并校验完整面板包，不需要 Git。HTTPS 反代仍需按第 2 节配置。
+首次运行会从终端询问面板域名、监听端口和 Cloudflare 代理设置。无人值守时用 `curl -fsS https://ronin52658.github.io/vps-traffic/p | sh -s -- --domain traffic.example.com`。升级会保留已有的自定义安装站和关闭选项。旧版未配置安装站时，升级后默认使用项目安装站。此入口会下载并校验完整面板包，不需要 Git。HTTPS 反代仍需按第 2 节配置。
 
 **没有安装站也可直接部署**，在空目录里执行以下命令，默认端口为 8080。
 
@@ -48,7 +48,7 @@ git clone https://github.com/Ronin52658/vps-traffic && sh vps-traffic/install_pa
 | 参数 | 说明 |
 |---|---|
 | `--domain` | 面板域名，首次安装必填 |
-| `--install-base` | 独立安装站 HTTPS 地址，可包含子路径。省略时沿用配置，传 `off` 关闭短命令 |
+| `--install-base` | 独立安装站 HTTPS 地址，可包含子路径。正式版默认使用项目安装站，传 `off` 持续关闭短命令 |
 | `--port` | 监听端口，默认 8080 |
 | `--listen` | IPv4 或 IPv6 地址，如 `127.0.0.1`、`::1`，默认 `0.0.0.0`（Docker 里的 NPM 需要能连到） |
 | `--proxy` | 信任的反代地址（逗号分隔的 IP 或网段），默认 `127.0.0.1,::1,172.16.0.0/12` |
@@ -71,10 +71,10 @@ git clone https://github.com/Ronin52658/vps-traffic && sh vps-traffic/install_pa
 
 ### 3. 加入 VPS
 
-在面板首页打开“设置”→“新增服务器”。已启用[独立安装站](#发布短命令安装站)时，点击“复制安装命令”，在对应 VPS 上以 root 运行。下文用 `get.example.com` 代表实际安装站。
+在面板首页打开“设置”→“新增服务器”。已启用[独立安装站](#发布短命令安装站)时，点击“复制安装命令”，在对应 VPS 上以 root 运行。自建安装站时以面板实际生成的地址为准。
 
 ```sh
-curl -fsS https://get.example.com/a | sh
+curl -fsS https://ronin52658.github.io/vps-traffic/a | sh
 ```
 
 等终端提示后，点击“复制配对信息”，粘贴整行并回车。输入时终端会隐藏域名和注册码。新节点会自动生成配对信息，已有节点可在该节点的“设置”里点击“生成注册码”。
@@ -90,7 +90,7 @@ curl -fsS https://get.example.com/a | sh
 在面板里展开“VPS 连不上 GitHub？”，复制镜像安装命令。运行后粘贴上方同一份配对信息，无需重新生成注册码。
 
 ```sh
-curl -fsS https://get.example.com/ma | sh
+curl -fsS https://ronin52658.github.io/vps-traffic/ma | sh
 ```
 
 镜像安装和升级都从独立安装站读取引导脚本。下载 `install.sh` 和 `agent.sh` 时，每个文件分别按 `gh-proxy.com` → `ghproxy.net` → GitHub 直连 → 安装站的顺序尝试。下载失败或 SHA256 不匹配就自动换源，全部失败则停止。注册码只提交给面板。若 VPS 也无法访问安装站，请用下方的镜像长命令或手动上传。
@@ -125,13 +125,13 @@ echo "<install.sh 的 SHA256>  $f" | sha256sum -c - && sh "$f" --ref <提交> --
 在节点“设置”里点击“复制升级命令”，用 root 执行。已安装的多台 VPS 可以共用同一条命令，无需注册码。
 
 ```sh
-curl -fsS https://get.example.com/u | sh
+curl -fsS https://ronin52658.github.io/vps-traffic/u | sh
 ```
 
 **优先使用镜像批量升级**时，复制“方法二”中的升级命令。和普通升级一样，无需配对。
 
 ```sh
-curl -fsS https://get.example.com/mu | sh
+curl -fsS https://ronin52658.github.io/vps-traffic/mu | sh
 ```
 
 此命令升级到**安装站发布的固定版本**。先确认安装站已经更新，避免装回旧版。升级沿用各台机器的面板地址、Token、网卡和上报间隔。没有配置文件时会停止。版本相同且服务正常时跳过，服务异常时返回错误。需要强制重装时将末尾的 `| sh` 改为 `| FORCE=1 sh`。
@@ -171,10 +171,12 @@ cd vps-traffic && git pull && sh install_panel.sh
 
 ## 发布短命令安装站
 
-只需由项目维护者或自托管管理员发布一次，多个面板可共用同一安装站。使用可信的独立 HTTPS 静态站点，面板服务本身无需托管安装脚本。
+本仓库推送到 `main` 时，[GitHub Actions](https://github.com/Ronin52658/vps-traffic/actions/workflows/pages.yml) 会先测试安装器，再发布到 GitHub Pages。构建或测试失败会保留上次成功发布的版本。正式版使用默认安装站时无需自行构建。
+
+如需自托管，可将安装站发布到独立的 HTTPS 静态站点。
 
 1. 在已固定 Agent 版本的仓库根目录运行 `python3 tools/build_install_site.py https://get.example.com`。使用 GitHub Pages 时把地址换为站点实际根路径，例如 `https://ronin52658.github.io/vps-traffic`。构建仅需 Python 3.9+ 标准库。更换域名或子路径后必须重新构建。
-2. 将 `dist/` 中本次生成的 `p`、`a`、`u`、`ma`、`mu`、`install.sh`、`agent.sh` 和 `panel-<SHA256>.tar.gz` 原样发布。先上传安装包和脚本，再更新五个入口，确保它们可以直接下载，不重定向、不返回 HTML、不改写换行。旧站也需要发布新增的镜像入口 `/ma` 和 `/mu`。不要上传数据库、环境文件或工作目录。
+2. 将 `dist/` 中本次生成的 `index.html`、`p`、`a`、`u`、`ma`、`mu`、`install.sh`、`agent.sh` 和 `panel-<SHA256>.tar.gz` 原样发布。先上传安装包和脚本，再更新五个入口，确保它们可以直接下载，不重定向、不返回 HTML、不改写换行。旧站也需要发布新增的镜像入口 `/ma` 和 `/mu`。不要上传数据库、环境文件或工作目录。
 3. 首次部署执行构建器打印的命令。已有面板也可在更新后的项目目录执行 `sh install_panel.sh --install-base https://get.example.com`。在“新增服务器”里确认短命令的安装站和面板地址正确。暂时关闭可用 `sh install_panel.sh --install-base off`。若在 `/etc/vps-traffic-panel.env` 中单独配置了 `VT_INSTALL_BASE`，该文件优先。
 
 发布面板或更新固定版本后，重新构建并同步安装站。保留完整命令作为安装站不可用时的备用方式。标注 `local_only` 的开发包不支持发布安装站。
@@ -383,7 +385,7 @@ Agent 由 systemd 以临时普通用户（`DynamicUser`）运行，不是 root�
 2. 提交并推送
 3. `sh tools/pin_agent.sh pin <刚才的提交>` 更新 `agent_pin.json`，再提交推送
 4. `sh tools/pin_agent.sh check` 确认 GitHub 上的文件可下载且哈希一致
-5. 如果启用了短命令，重新构建并发布安装站。面板机器上升级面板，之后生成的安装命令就用新提交；已装的 VPS 运行 update.sh 升级
+5. 确认安装站工作流发布成功。自托管时手动构建并同步安装站。面板机器上升级面板，之后生成的安装命令就用新提交；已装的 VPS 运行 update.sh 升级
 
 合并 PR 请用 “Create a merge commit” 保留原提交哈希。也可以用环境变量 `VT_AGENT_REPO`、`VT_AGENT_COMMIT`、`VT_AGENT_INSTALL_SHA256` 覆盖固定版本。
 

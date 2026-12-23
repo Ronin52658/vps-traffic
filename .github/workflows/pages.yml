@@ -1,0 +1,55 @@
+name: Publish install site
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: install-site-pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main' && github.repository == 'Ronin52658/vps-traffic'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test installers and build the public files
+        run: |
+          python3 tests/test_bootstrap.py
+          python3 tests/test_installers.py
+          python3 tools/build_install_site.py https://ronin52658.github.io/vps-traffic --out "$RUNNER_TEMP/site"
+          cd "$RUNNER_TEMP/site"
+          for script in p a u ma mu; do
+            test -s "$script"
+            sh -n "$script"
+          done
+          test -s index.html
+          digest=$(sha256sum panel-*.tar.gz | cut -d' ' -f1)
+          test -s "panel-$digest.tar.gz"
+          grep -Fq "hash='$digest'" p
+        shell: bash
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: ${{ runner.temp }}/site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.publish.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: publish
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

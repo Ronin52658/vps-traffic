@@ -15,7 +15,7 @@ VPS 流量监控面板 - 服务端（仅用 Python 标准库，Python 3.9+）
                  设为 0 可临时关闭（不建议）
   VT_AGENT_REPO / VT_AGENT_COMMIT / VT_AGENT_INSTALL_SHA256
                  覆盖 agent_pin.json：Agent 安装脚本所在的 GitHub 仓库、固定提交和 install.sh 的 SHA256
-  VT_INSTALL_BASE 独立 HTTPS 引导脚本目录。留空时关闭一次性注册，只提供原有安装命令
+  VT_INSTALL_BASE 独立 HTTPS 引导脚本目录。留空或设为 off 时关闭一次性注册，只提供原有安装命令
   VT_TG_TOKEN    Telegram Bot Token（可选，建议写在 /etc/vps-traffic-panel.env，权限 600）
   VT_TG_CHAT     Telegram Chat ID（可选）
   VT_SESSION_DAYS 登录保持天数，默认 30；期间每天首次访问会自动续期
@@ -159,7 +159,10 @@ AGENT_PIN = _load_agent_pin()
 def _load_install_base():
     """此值会直接拼到 shell 命令中。只允许 HTTPS 域名、可选端口和简单路径。"""
     url = os.environ.get("VT_INSTALL_BASE", "").rstrip("/")
-    if not url or not AGENT_PIN or AGENT_PIN["local_only"]:
+    if url in ("", "off") or not AGENT_PIN or AGENT_PIN["local_only"]:
+        return ""
+    if url == "https://ronin52658.github.io/vps-traffic" and (
+            AGENT_PIN["repo"] != "Ronin52658/vps-traffic" or not AGENT_PIN["agent_ver"]):
         return ""
     m = re.fullmatch(r"https://([A-Za-z0-9.-]+)(?::([0-9]{1,5}))?((?:/[A-Za-z0-9._~-]+)*)", url)
     if (not m or len(m[1]) > 253 or not 1 <= int(m[2] or "443") <= 65535

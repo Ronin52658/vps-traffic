@@ -1,6 +1,8 @@
-"""仅提取安装参数校验和启动检查逻辑，模拟 systemd，不接触系统配置。"""
+"""提取安装器逻辑，使用临时服务文件并模拟 systemd，不接触系统配置。"""
+import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import secrets
@@ -63,16 +65,57 @@ class InstallerTests(unittest.TestCase):
             status, log = self.panel_args(LISTEN=addr, PORT="65535", DOMAIN="traffic.test:8443")
             self.assertEqual(status, 0, log)
 
+    def install_site(self, *steps, old_unit=None, **overrides):
+        # 在同一路径反复运行参数解析、读取旧配置和生成服务文件三段，验证设置能跨升级保留。
+        src = Path(tempfile.gettempdir()) / ("vt-install-site-" + secrets.token_hex(8))
+        src.mkdir(mode=0o755 if os.name == "nt" else 0o700)
+        self.addCleanup(shutil.rmtree, src)
+        for filename in ("server.py", "vps-traffic-panel.service"):
+            shutil.copyfile(filename, src / filename)
+        pin = json.loads(Path("agent_pin.json").read_text(encoding="utf8"))
+        pin.update(repo="Ronin52658/vps-traffic", local_only=False)
+        pin.update(overrides)
+        (src / "agent_pin.json").write_text(json.dumps(pin), encoding="utf8")
+        unit = src / "installed.service"
+        if old_unit is not None:
+            unit.write_text(old_unit, encoding="utf8")
+        parser = PANEL[PANEL.index("set -e\n"):PANEL.index('[ "$(id -u)"')]
+        settings = PANEL[PANEL.index("# 升级时沿用原来的端口"):PANEL.index("PORT=${PORT:-8080}")]
+        render = PANEL[PANEL.index("# systemd 服务：按模板生成"):PANEL.index('chmod 644 "$SVC"')]
+        script = ('python3() { "$PY" "$@"; }\n'
+                  'unset VT_AGENT_REPO VT_AGENT_COMMIT VT_AGENT_INSTALL_SHA256 VT_INSTALL_BASE\n'
+                  'set --\nif [ -n "$SITE" ]; then set -- --install-base "$SITE"; fi\n'
+                  + parser + settings + render)
+        for value, expected in steps:
+            with self.subTest(value=value, expected=expected, pin=overrides):
+                rc, log = run_shell(script, PY=Path(sys.executable).as_posix(),
+                                    SRC=src.as_posix(), SVC=unit.as_posix(), SITE=value)
+                if expected is None:
+                    self.assertNotEqual(rc, 0, log)
+                    self.assertFalse(unit.exists())
+                    continue
+                self.assertEqual(rc, 0, log)
+                self.assertIn("Environment=VT_INSTALL_BASE=" + expected,
+                              unit.read_text(encoding="utf8").splitlines())
+
+    def test_install_site_defaults_and_upgrade(self):
+        pages = "https://ronin52658.github.io/vps-traffic"
+        self.install_site(("", pages), ("", pages))
+        for previous in ("[Service]\n", "[Service]\nEnvironment=VT_INSTALL_BASE=\n"):
+            self.install_site(("", pages), old_unit=previous)
+
     def test_install_site_validation(self):
-        block = PANEL[PANEL.index('if [ "$INSTALL_BASE" = off ]'):PANEL.index("PORT=${PORT:-8080}")]
-        for url, valid in [("https://get.example.org/vt/", True), ("off", True), ("", True),
-                           ("http://get.example.org", False), ("https://get.example.org/&", False)]:
-            script = 'set -e\npython3() { "$PY" "$@"; }\n' + block + 'echo "base=$INSTALL_BASE"\n'
-            rc, log = run_shell(script, PY=Path(sys.executable).as_posix(),
-                                SRC=Path.cwd().as_posix(), INSTALL_BASE=url)
-            self.assertEqual(rc == 0, valid, log)
-            if valid:
-                self.assertIn("base=" + ("" if url == "off" else url.rstrip("/")), log)
+        custom = "https://get.example.org/vt"
+        self.install_site((custom + "/", custom), ("", custom), ("off", "off"),
+                          ("", "off"), (custom, custom))
+        self.install_site(("http://get.example.org", None), ("https://get.example.org/&", None))
+
+    def test_no_automatic_pages_for_unpublished_or_different_agent(self):
+        for pin in (dict(local_only=True), dict(repo="someone/other"), dict(commit="invalid"),
+                    dict(agent_sha256="")):
+            self.install_site(("", ""), **pin)
+        previous = "[Service]\nEnvironment=VT_INSTALL_BASE=https://ronin52658.github.io/vps-traffic\n"
+        self.install_site(("", ""), old_unit=previous, local_only=True)
 
     def test_invalid_settings_stop_before_install(self):
         for key, value in [("PORT","0"), ("PORT","65536"), ("DOMAIN","traffic.test:99999"),

@@ -57,6 +57,8 @@ def build(base, dest):
     digest = sha(archive)
     files[f"panel-{digest}.tar.gz"] = archive
     fields = dict(base=base, panel_sha256=digest, **pin)
+    homepage = (ROOT / "tools/install_index.html").read_text(encoding="utf8")
+    files["index.html"] = homepage.replace("@@base@@", base).encode()
     common = (ROOT / "tools/bootstrap_common.sh").read_text(encoding="utf8")
     for key in ("a", "u", "p"):
         src = (ROOT / "tools" / f"bootstrap_{key}.sh").read_text(encoding="utf8")
