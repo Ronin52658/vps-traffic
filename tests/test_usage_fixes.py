@@ -14,6 +14,41 @@ class UsageTests(unittest.TestCase):
     batch = test_panel.PanelTests.batch
     summary = test_panel.PanelTests.summary
 
+    def test_first_backfill_spans_manual_reset(self):
+        """Agent 起点比首个已知周期早一秒，仍按手动重置点切分，重发不能重复计量。"""
+        with vt.txn() as db:
+            db.execute("UPDATE servers SET reset_type='manual',created_at=?", (T+11,))
+        self.summary(T+11)
+        self.assertEqual(vt.Handler._server_result("POST", "/api/servers/1/reset", {}, T+20, None)[0], 200)
+        sample = [1, T+10, T+30, 200, 100]
+        self.batch(T+30, sample)
+        self.batch(T+31, sample)
+        with vt.txn() as db:
+            rows = db.execute("SELECT rx,tx FROM cycles ORDER BY id").fetchall()
+            self.assertEqual([tuple(r) for r in rows], [(100,50), (100,50)])
+        # 全段早于历史，或恰好止于首个起点，沿用原本的当前周期兜底。
+        self.batch(T+32, [2,T+3,T+6,11,7], [3,T+6,T+11,19,13])
+        view = self.summary(T+32)
+        self.assertEqual((view["cycle"]["rx"],view["cycle"]["tx"]), (130,70))
+        self.assertEqual(view["total"], {"rx":230, "tx":120})
+
+    def test_backfill_skips_empty_cycles_and_preserves_hourly_bytes(self):
+        """跨午夜、同秒结算和多次重置。首个小时没有已知周期也归入首个实际相交周期。"""
+        with vt.txn() as db:
+            db.execute("UPDATE servers SET reset_type='manual',created_at=?", (T+1,))
+        self.report(T+1, 1)
+        for when in (T+1, T+5, T+8):
+            self.assertEqual(vt.Handler._server_result("POST", "/api/servers/1/reset", {}, when, None)[0], 200)
+        sample = [1,T-10,T+10,201,101]
+        self.batch(T+10, sample)
+        self.batch(T+11, sample)
+        with vt.txn() as db:
+            rows = db.execute("SELECT rx,tx FROM cycles ORDER BY id").fetchall()
+            self.assertEqual([tuple(r) for r in rows], [(1,0), (150,75), (30,15), (21,11)])
+            hours = db.execute("SELECT ts,rx,tx FROM traffic_hourly ORDER BY ts").fetchall()
+            self.assertEqual([tuple(r) for r in hours], [(T-3600,100,50), (T,102,51)])
+        self.assertEqual(self.summary(T+11)["total"], {"rx":202, "tx":101})
+
     def test_alert_each_cycle_once_after_backfill(self):
         """跨月补报以每个周期自己的规则判定，重试不重复通知。"""
         gib = 1 << 30
@@ -81,6 +116,10 @@ class UsageTests(unittest.TestCase):
         self.assertEqual(self.summary(at+60)["rate_rx"], 12_500_000)
         self.assertTrue(self.summary(at+181)["online"])
         self.assertIsNone(self.summary(at+181)["rate_rx"])
+        # 重启发生在重复心跳有效、但原始测速已过期的窗口内。
+        vt.LAST_REPORT.clear()
+        self.assertTrue(self.summary(at+181)["online"])
+        self.assertIsNone(self.summary(at+181)["rate_rx"])
         self.report(at+1800, **body, sys={"cpu": 25})
         view = self.summary(at+1800)
         self.assertTrue(view["online"])
@@ -92,6 +131,24 @@ class UsageTests(unittest.TestCase):
         self.assertIsNone(self.summary(at+1801)["rate_rx"])
         self.batch(at+1803, [129, at+1800, at+1803, 0, 0])
         self.assertEqual(self.summary(at+1803)["rate_rx"], 0)
+
+    def test_clock_rollback_does_not_publish_future_rates(self):
+        sample = [1, T+997, T+1000, 6000, 3000]
+        self.batch(T+1000.75, sample)
+        view = self.summary(T+1000)
+        self.assertTrue(view["online"])
+        self.assertEqual(view["rate_rx"], 2000)
+        view = self.summary(T+500)
+        self.assertFalse(view["online"])
+        self.assertIsNone(view["rate_rx"])
+        self.assertIsNone(view["rate_tx"])
+        # 校时后重发同一批只能恢复心跳，下一次新采样才恢复实时网速。
+        self.batch(T+501, sample)
+        view = self.summary(T+501)
+        self.assertTrue(view["online"])
+        self.assertIsNone(view["rate_rx"])
+        self.batch(T+504, [2, T+501, T+504, 300, 0])
+        self.assertEqual(self.summary(T+504)["rate_rx"], 100)
 
     def test_expired_dates_and_in_range_zero(self):
         self.report(T, 123 * 2**30)

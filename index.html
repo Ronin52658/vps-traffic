@@ -416,6 +416,7 @@ svg.line{width:100%;height:auto;display:block;touch-action:pan-y}
 svg.chart{width:100%;height:auto;display:block}
 svg.chart rect.hit{fill:transparent;cursor:pointer}
 svg.chart rect.hit:hover{fill:color-mix(in srgb,var(--muted) 18%,transparent)}
+svg.chart rect.hit[data-selected]{fill:color-mix(in srgb,var(--rx) 24%,transparent)}
 svg.chart .bar,svg.chart text{pointer-events:none}
 
 /* 日期区间 */
@@ -1272,6 +1273,7 @@ async function readReply(r, path, write) {
   const data = await r.json().catch(() => null);
   if (!r.ok) {
     const error = new Error(data?.error || r.statusText || "请求失败");
+    error.status = r.status;
     if (r.status === 409 && data?.enrollment_conflict === true) error.enrollmentConflict = true;
     throw error;
   }
@@ -1283,13 +1285,17 @@ async function api(path, opt = {}) {
   const write = !!opt.method && opt.method !== "GET";
   if (write && restoring) throw new Error("正在还原备份，请稍后再操作。");
   if (write) ++pendingWrites;
-  // 只对读请求设置超时。关闭详情时同时停止读取响应体，不影响正在提交的写入。
-  const controller = !write && typeof AbortController !== "undefined" ? new AbortController() : null;
-  if (controller && /^\/api\/(servers\/\d+|range\b)/.test(path)) detailReads.add(controller);
+  // 凭据请求超时后必须解除表单锁。超时不代表写入失败，不自动重发。
+  const credential = opt.method === "POST" && /^\/api\/servers\/\d+\/(enroll|token)$/.test(path);
+  const controller = (!write || credential) && typeof AbortController !== "undefined" ? new AbortController() : null;
+  if (!write && controller && /^\/api\/(servers\/\d+|range\b)/.test(path)) detailReads.add(controller);
   const timeout = controller && setTimeout(() => controller.abort(), 20000);
   try {
     const r = await fetch(path, {credentials:"same-origin", headers:requestHeaders(write), signal:controller?.signal, ...opt});
     return await readReply(r, path, write);
+  } catch (err) {
+    if (credential && controller?.signal.aborted) throw new Error("请求超时，无法确认操作结果");
+    throw err;
   } finally {
     if (controller) { clearTimeout(timeout); detailReads.delete(controller); }
     if (write) --pendingWrites;
@@ -1330,12 +1336,14 @@ function monthRange(offset) {
   return {start: s.toISOString().slice(0, 10), end: offset === 0 ? todayIso() : e.toISOString().slice(0, 10)};
 }
 const lastDays = n => ({start: addDays(todayIso(), -(n - 1)), end: todayIso()});
-// 周期结束点是下个周期起点的 0 点，所以区间的最后一天要往前推一秒
+// 周期按本地日历重置。夏令时切换日可能有 23 或 25 小时。
+const resetDaysLeft = (end, now) => end ? Math.max(0, daysBetween(fd(now), fd(end)) - 1) : null;
+// 日期框只决定图表展示的自然日，手动重置可在日内发生。
 function cycleRange(c) {
   const today = todayIso(), start = fd(c.start);
-  const end = c.closed && c.end ? fd(c.end - 1) : today;
+  const end = c.closed && c.end ? fd(Math.max(c.start, c.end - 1)) : today;
   const earliest = addDays(today, -399);
-  if (end < earliest) return null;
+  if (end < earliest || start > today) return null;
   return {start: start < earliest ? earliest : start, end, clipped: start < earliest};
 }
 const rangeLabel = r => `${r.start} 至 ${r.end}（${daysBetween(r.start, r.end)} 天）`;
@@ -1357,7 +1365,7 @@ function meter(s) {
   const ticks = quota > 0 ? [80, 95].map(p => `<span class="tick" style="left:${p}%"></span>`).join("") : "";
   const knob = timePct !== null && quota > 0 ? `<span class="knob" style="left:${timePct}%" title="周期时间已过 ${timePct.toFixed(0)}%"></span>` : "";
   const hot = pct !== null && timePct !== null && pct > timePct + 10 && pct > 20;
-  const daysLeft = c.end ? Math.max(0, Math.ceil((c.end - now) / 86400)) : null;
+  const daysLeft = resetDaysLeft(c.end, now);
   return `
     ${quota > 0 ? `<div class="meter${pct >= 100 ? " over" : ""}"><div class="fill">${fills}</div>${ticks}${knob}</div>` : `<div style="height:12px"></div>`}
     <div class="meta num">
@@ -1395,7 +1403,7 @@ function cycleInfo(s) {
   const pct = quota > 0 ? c.used / quota * 100 : null;
   const timePct = c.end ? clamp((now - c.start) / (c.end - c.start) * 100) : null;
   const hot = pct !== null && timePct !== null && pct > timePct + 10 && pct > 20;
-  const daysLeft = c.end ? Math.max(0, Math.ceil((c.end - now) / 86400)) : null;
+  const daysLeft = resetDaysLeft(c.end, now);
   return {c, quota, pct, timePct, hot, daysLeft};
 }
 
@@ -2369,10 +2377,10 @@ async function refresh(quiet) {
 }
 
 /* ---------- 图表 ---------- */
-function barChart(data, labelFn, onPick) {
+function barChart(data, labelFn, onPick, {hover = false} = {}) {
   const id = "c" + (++chartSeq);
   const W = 600, H = 220, padL = 4, padB = 28, n = data.length;
-  const max = Math.max(1, ...data.map(d => d.rx + d.tx));
+  const peak = Math.max(0, ...data.map(d => d.rx + d.tx)), max = peak || 1;
   const bw = (W - padL) / n, gap = Math.min(4, bw * 0.25);
   const step = Math.ceil(n / 6);
   let bars = "", hits = "", labels = "";
@@ -2385,12 +2393,22 @@ function barChart(data, labelFn, onPick) {
     hits += `<rect class="hit" data-i="${i}" x="${padL + i * bw}" y="0" width="${bw}" height="${H - padB}"/>`;
     if (i % step === 0) labels += `<text x="${x + w / 2}" y="${H - 6}" font-size="17" text-anchor="middle" fill="var(--muted)">${labelFn(d)}</text>`;
   });
-  setTimeout(() => document.querySelectorAll(`#${id} rect.hit`).forEach(r => {
-    const f = () => onPick(data[+r.dataset.i]);
-    r.onmouseenter = f; r.onclick = f;
-  }));
+  setTimeout(() => {
+    let selected;
+    document.querySelectorAll(`#${id} rect.hit`).forEach(r => {
+      r.onclick = () => {
+        if (!hover) {
+          if (selected) delete selected.dataset.selected;
+          selected = r;
+          r.dataset.selected = "true";
+        }
+        onPick(data[+r.dataset.i]);
+      };
+      if (hover) r.onmouseenter = r.onclick;
+    });
+  });
   return `<div class="well chart-well"><svg id="${id}" class="chart" viewBox="0 0 ${W} ${H}" role="img">${hits}${bars}${labels}
-    <text x="${W - 2}" y="16" font-size="16" text-anchor="end" fill="var(--muted)">峰值 ${fb(max)}</text></svg></div>`;
+    <text x="${W - 2}" y="16" font-size="16" text-anchor="end" fill="var(--muted)">峰值 ${fb(peak)}</text></svg></div>`;
 }
 
 function statWells(items) {
@@ -2399,9 +2417,10 @@ function statWells(items) {
 }
 
 /* ---------- 侧滑面板 ---------- */
-let detailSeq = 0, sheetTrigger = null, clearEnroll = null, addedServerId = null;
+let detailSeq = 0, sheetTrigger = null, clearEnroll = null, addedServerId = null, tokenRotation = null;
 function invalidateDetail() {
   ++detailSeq;
+  tokenRotation = null;
   addedServerId = null;
   clearEnroll?.();
   clearEnroll = null;
@@ -2469,11 +2488,25 @@ function detailHead(s) {
 }
 async function updateDetailHead() {
   const id = CUR ?? addedServerId, seq = detailSeq;
+  const rotation = tokenRotation;
   const previousCmd = TAB === "settings" || addedServerId ? $("#cmd")?.textContent : null;
-  const s = await api(`/api/servers/${id}`);
+  let s;
+  try {
+    s = await api(`/api/servers/${id}`);
+  } catch (err) {
+    if (err.status !== 404) throw err;
+    if (seq === detailSeq && id === (CUR ?? addedServerId)) {
+      hideSheet();
+      toast("服务器已不存在，已关闭详情");
+    }
+    return;
+  }
   if (id !== (CUR ?? addedServerId) || s.id !== id || seq !== detailSeq) return;
   // 其他页面可能重置了 Token。忽略本页操作期间返回的旧快照，不重绘未保存的表单。
-  if (previousCmd && $("#cmd")?.textContent === previousCmd && installCmd(s.token) !== previousCmd) {
+  if (rotation && rotation === tokenRotation) {
+    rotation.observed = s.token;
+  } else if (!rotation && !tokenRotation && previousCmd != null &&
+             $("#cmd")?.textContent === previousCmd && installCmd(s.token) !== previousCmd) {
     clearEnroll?.("Token 已更换，如需重新配对，请生成新注册码。");
     refreshInstallCommands(s.token);
   }
@@ -2714,7 +2747,7 @@ async function tabDaily() {
         <span class="num" style="font-size:13px">近 ${RANGE} 天 ↓ ${fb(sum[0])}　↑ ${fb(sum[1])}</span>
         <div class="seg" style="flex:0 0 auto">${[7, 30, 90].map(n => `<button data-n="${n}" class="${RANGE === n ? "on" : ""}">${n} 天</button>`).join("")}</div>
       </div>
-      <div class="readout num" id="readout">点击柱状图查看当天明细</div>
+      <div class="readout num" id="readout">点击日期柱查看当天每小时流量</div>
       ${barChart(data, d => d.date.slice(5), d => {
         $("#readout").textContent = `${d.date}　↓ ${fb(d.rx)}　↑ ${fb(d.tx)}　合计 ${fb(d.rx + d.tx)}`;
         loadHourly(d.date);
@@ -2724,29 +2757,27 @@ async function tabDaily() {
   $("#tabBody").querySelectorAll(".chart-head .seg button").forEach(b => b.onclick = () => { RANGE = +b.dataset.n; tabDaily(); });
 }
 
-let hourlyTimer = null, hourlySeq = 0;
+let hourlySeq = 0;
 function resetHourly(cardId) {
   ++hourlySeq;
-  clearTimeout(hourlyTimer);
   const card = $("#" + cardId);
   if (card) card.style.display = "none";
 }
-function loadHourly(day, cardId = "hourlyCard") {
+async function loadHourly(day, cardId = "hourlyCard") {
   resetHourly(cardId);
   const seq = detailSeq, request = hourlySeq;
   const current = () => seq === detailSeq && request === hourlySeq;
-  hourlyTimer = setTimeout(async () => {
-    if (!current()) return;
-    let data;
-    try { data = await api(`/api/servers/${CUR}/hourly?date=${day}`); }
-    catch (e) { if (current()) toast(e.message); return; }
-    if (!current()) return;
-    const card = $("#" + cardId); if (!card) return;
-    card.style.display = "block";
-    card.innerHTML = `<h3>${day} 每小时</h3>
-      <div class="readout num" id="${cardId}R">点击柱状图查看该小时</div>
-      ${barChart(data, d => pad(d.hour), d => { $("#" + cardId + "R").textContent = `${pad(d.hour)}:00　↓ ${fb(d.rx)}　↑ ${fb(d.tx)}`; })}`;
-  }, 250);
+  let data;
+  try { data = await api(`/api/servers/${CUR}/hourly?date=${day}`); }
+  catch (e) { if (current()) toast(e.message); return; }
+  if (!current()) return;
+  const card = $("#" + cardId); if (!card) return;
+  card.style.display = "block";
+  card.innerHTML = `<h3>${day} 每小时</h3>
+    <div class="readout num" id="${cardId}R">悬停或点击柱状图查看该小时</div>
+    ${barChart(data, d => pad(d.hour), d => {
+      $("#" + cardId + "R").textContent = `${pad(d.hour)}:00　↓ ${fb(d.rx)}　↑ ${fb(d.tx)}`;
+    }, {hover:true})}`;
 }
 
 /* 区间选择器：两个日期框 + 快捷按钮 */
@@ -2758,22 +2789,34 @@ function rangePicker(r, presets) {
       <label>结束日期<input type="date" id="rEnd" value="${r.end}" max="${todayIso()}"></label>
     </div>
     <div class="chips">${presets.map((p, i) => `<button class="chip" data-i="${i}">${p[0]}</button>`).join("")}</div>
-    <div class="actions"><button class="btn primary" id="rGo">查询</button></div>
+    <div class="actions"><button class="btn primary" id="rGo">按日期查询</button></div>
     <p class="err" id="rErr" style="margin-top:8px"></p>`;
 }
 function bindRangePicker(presets, initial, result, path, render) {
   const seq = detailSeq;
   let latest = 0;
-  const onQuery = async r => {
+  const onQuery = async selection => {
     const request = ++latest;
     const current = () => seq === detailSeq && request === latest;
     $("#rErr").textContent = "";
     $(result).textContent = "";
     resetHourly("rHourly");
-    if (!r.start || !r.end) return $("#rErr").textContent = "请选择开始和结束日期";
-    if (r.end < r.start) return $("#rErr").textContent = "结束日期不能早于开始日期";
-    $(result).textContent = "查询中…";
     try {
+      const preset = typeof selection === "function";
+      let r = preset ? selection() : selection;
+      if (r?.then) {
+        $(result).textContent = "查询中…";
+        r = await r;
+        if (!current()) return;
+      }
+      if (!r) throw new Error("该周期没有可查的日期明细，请查看“周期”账单。");
+      if (preset) {
+        $("#rStart").value = r.start;
+        $("#rEnd").value = r.end;
+      }
+      if (!r.start || !r.end) throw new Error("请选择开始和结束日期");
+      if (r.end < r.start) throw new Error("结束日期不能早于开始日期");
+      $(result).textContent = "查询中…";
       const data = await api(`${path}?start=${r.start}&end=${r.end}`);
       if (current()) render(r, data);
     } catch (e) {
@@ -2782,10 +2825,7 @@ function bindRangePicker(presets, initial, result, path, render) {
       $("#rErr").textContent = e.message;
     }
   };
-  document.querySelectorAll(".chips .chip").forEach(b => b.onclick = () => {
-    const r = presets[+b.dataset.i][1]();
-    $("#rStart").value = r.start; $("#rEnd").value = r.end; onQuery(r);
-  });
+  document.querySelectorAll(".chips .chip").forEach(b => b.onclick = () => onQuery(presets[+b.dataset.i][1]));
   $("#rGo").onclick = () => onQuery({start: $("#rStart").value, end: $("#rEnd").value});
   onQuery(initial);
 }
@@ -2804,26 +2844,37 @@ async function tabRange(s) {
   const seq = detailSeq;
   const cycles = await loadCycles();
   if (seq !== detailSeq || !cycles) return;
-  const cur = cycles.find(c => !c.closed), prev = cycles.find(c => c.closed);
-  const presets = cur ? [["本周期", () => cycleRange(cur)]] : [];
-  if (prev && cycleRange(prev)) presets.push(["上个周期", () => cycleRange(prev)]);
+  // 账单按实际周期边界和当期规则结算，不能从整天的柱状图反推。
+  const period = (rows, closed) => {
+    const cycle = rows.find(c => !!c.closed === closed);
+    const range = cycle && cycleRange(cycle);
+    return range ? {...range, cycle} : null;
+  };
+  const freshPeriod = async closed => period(await api(`/api/servers/${CUR}/cycles`), closed);
+  const cur = period(cycles, false), prev = period(cycles, true);
+  const presets = cur ? [["本周期", () => freshPeriod(false)]] : [];
+  if (prev) presets.push(["上个周期", () => freshPeriod(true)]);
   presets.push(["近 7 天", () => lastDays(7)], ["近 30 天", () => lastDays(30)], ["本月", () => monthRange(0)], ["上月", () => monthRange(-1)]);
-  DRANGE = DRANGE || (cur && cycleRange(cur)) || lastDays(7);
+  DRANGE = (DRANGE?.cycle ? (DRANGE.cycle.closed ? prev : cur) : DRANGE) || cur || lastDays(7);
   $("#tabBody").innerHTML = `
     <div class="card">${rangePicker(DRANGE, presets)}
-      <p class="hint">按整天统计，含开始和结束两天。小时明细保留 400 天。</p></div>
+      <p class="hint">周期快捷项显示实际账单。按日期查询含首尾两天，计费用量按当前规则估算。小时明细保留 400 天。</p></div>
     <div id="rangeResult"></div>
     <div class="card" id="rHourly" style="margin-top:18px;display:none"></div>`;
   bindRangePicker(presets, DRANGE, "#rangeResult", `/api/servers/${CUR}/daily`, (r, data) => {
     DRANGE = r;
-    const rx = data.reduce((a, d) => a + d.rx, 0), tx = data.reduce((a, d) => a + d.tx, 0);
-    const used = s.billing === "out" ? tx : s.billing === "in" ? rx : s.billing === "max" ? Math.max(rx, tx) : rx + tx;
+    const c = r.cycle;
+    const rx = c?.rx ?? data.reduce((a, d) => a + d.rx, 0), tx = c?.tx ?? data.reduce((a, d) => a + d.tx, 0);
+    const billing = c?.billing ?? s.billing;
+    const used = c?.used ?? (billing === "out" ? tx : billing === "in" ? rx : billing === "max" ? Math.max(rx, tx) : rx + tx);
+    const title = c ? `${c.closed ? "上个周期" : "本周期"} · ${fd(c.start, true)} 至 ${c.closed ? fd(c.end, true) : "当前"}` : rangeLabel(r);
     $("#rangeResult").innerHTML = `
       <div class="card" style="margin-top:18px">
-        <h3 class="num">${rangeLabel(r)}</h3>
-        ${r.clipped ? '<p class="hint">仅显示最近 400 天内的明细，完整用量请看“周期”。</p>' : ""}
-        ${statWells([["下行", fb(rx), "rx"], ["上行", fb(tx), "tx"], ["合计", fb(rx + tx)], [`计费用量（${BILLING[s.billing]}）`, fb(used)]])}
-        <div class="readout num" id="rReadout">点击柱状图查看当天明细</div>
+        <h3 class="num">${title}</h3>
+        ${statWells([["下行", fb(rx), "rx"], ["上行", fb(tx), "tx"], ["合计", fb(rx + tx)], [`${c ? "计费用量" : "预估计费"}（${BILLING[billing]}）`, fb(used)]])}
+        ${c ? `<p class="hint">下图按自然日统计 · ${rangeLabel(r)}。同一天内重置时，图中含相邻周期的流量。</p>` : ""}
+        ${r.clipped ? '<p class="hint">图表仅显示最近 400 天内的明细，账单包含完整周期。</p>' : ""}
+        <div class="readout num" id="rReadout">点击日期柱查看当天每小时流量</div>
         ${barChart(data, d => d.date.slice(5), d => {
           $("#rReadout").textContent = `${d.date}　↓ ${fb(d.rx)}　↑ ${fb(d.tx)}　合计 ${fb(d.rx + d.tx)}`;
           loadHourly(d.date, "rHourly");
@@ -3071,11 +3122,22 @@ function fillAltInstall(el, token) {
   el.innerHTML = altInstallHtml(token);
   el.querySelectorAll("[data-copy]").forEach(btn => btn.onclick = () => {
     const pre = el.querySelector("#" + btn.dataset.copy);
-    copyText(pre.textContent, pre);
+    if (pre.textContent && !btn.disabled) copyText(pre.textContent, pre);
   });
 }
 function refreshInstallCommands(token) {
   if (!$("#cmd")) return;
+  for (const selector of ["#copyBtn", '[data-copy="altMir"]', '[data-copy="altOff"]']) {
+    const button = $(selector);
+    if (button) button.disabled = !token;
+  }
+  if (!token) {
+    for (const selector of ["#cmd", "#altOff", "#altMir"]) {
+      const pre = $(selector);
+      if (pre) pre.textContent = "";
+    }
+    return;
+  }
   $("#cmd").textContent = installCmd(token);
   fillAltInstall($("#altBox"), token);
 }
@@ -3179,7 +3241,10 @@ function installHtml(token, added = false) {
 function bindInstall(s, bindAction) {
   if (!META.agent) return;
   fillAltInstall($("#altBox"), s.token);
-  $("#copyBtn").onclick = () => copyText($("#cmd").textContent, $("#cmd"));
+  const full = $("#cmd"), view = detailSeq;
+  $("#copyBtn").onclick = () => {
+    if (view === detailSeq && full.textContent) copyText(full.textContent, full);
+  };
   if (!canEnroll()) return;
   const seq = detailSeq, base = META.install_base, host = META.base_url.slice(8);
   const install = $("#shortInstall"), upgrade = $("#shortUpgrade");
@@ -3189,11 +3254,11 @@ function bindInstall(s, bindAction) {
   const copy = $("#shortInstallCopy"), mirrorCopy = $("#mirrorInstallCopy");
   const hint = $("#installHint"), mirrorHint = $("#mirrorHint");
   const steadyNow = () => globalThis.performance?.now() ?? 0;
-  let code = "", expires = 0, steadyExpires = 0, timer = null, revision = 0, conflict = false;
+  let code = "", retryCode = "", expires = 0, steadyExpires = 0, timer = null, revision = 0, conflict = false;
   const clear = (message = "") => {
     if (timer !== null) clearInterval(timer);
     timer = null;
-    code = "";
+    code = retryCode = "";
     status.textContent = message;
     render();
   };
@@ -3206,6 +3271,7 @@ function bindInstall(s, bindAction) {
     const left = Math.ceil(Math.min(expires - Date.now(), steadyExpires - steadyNow()) / 1000);
     if (left <= 0) { clear("注册码已过期，请重新生成。"); return false; }
     status.textContent = `注册码仅可用一次，${pad(Math.floor(left / 60))}:${pad(left % 60)} 后过期`;
+    if (left <= 30) status.textContent += "，下载可能来不及，建议重新生成";
     return true;
   };
   const render = () => {
@@ -3232,7 +3298,7 @@ function bindInstall(s, bindAction) {
     mirrorPair.hidden = !manual.checked;
     mirrorPair.textContent = code ? "复制配对信息" : "前往生成注册码";
     btn.hidden = wait && !conflict;
-    btn.textContent = code || conflict ? "重新生成" : "生成注册码";
+    btn.textContent = retryCode ? "重新核验" : code || conflict ? "重新生成" : "生成注册码";
     if (code) tick();
   };
   clear("生成新码会使这台服务器的旧注册码失效。");
@@ -3246,12 +3312,15 @@ function bindInstall(s, bindAction) {
     const current = () => seq === detailSeq && request === revision;
     const start = Date.now(), steadyStart = steadyNow();
     manual.disabled = useWget.disabled = true;
-    if (!reuse || !code || !tick()) clear("正在生成注册码…");
-    if (reuse) options.body = JSON.stringify({reuse_code:code});
+    if (code) tick();
+    const candidate = reuse ? code || retryCode : "";
+    if (!reuse || !code) clear(candidate ? "正在核验注册码…" : "正在生成注册码…");
+    if (reuse) options.body = JSON.stringify({reuse_code:candidate});
     try {
       const r = await api(`/api/servers/${s.id}/enroll`, options);
       if (!current()) return false;
       conflict = false;
+      retryCode = "";
       code = r.code;
       expires = start + r.expires_in * 1000;
       steadyExpires = steadyStart + r.expires_in * 1000;
@@ -3262,6 +3331,11 @@ function bindInstall(s, bindAction) {
       if (current()) {
         conflict = !!err.enrollmentConflict;
         clear(conflict ? "已有其他有效注册码。点击“重新生成”将使原码失效。" : `${err.message}。请重试或使用备用长命令。`);
+        // 核验失败时先撤下命令。只在当前窗口保留候选码，重试仍须经面板确认。
+        if (candidate && !conflict && (!err.status || err.status >= 500 || err.status === 429)) {
+          retryCode = candidate;
+          render();
+        }
         toast(conflict ? "已有其他注册码，请在安装区确认是否重新生成" : "未能获取有效注册码，请重试");
       }
       return false;
@@ -3283,7 +3357,7 @@ function bindInstall(s, bindAction) {
   };
   // 设置页与重置 Token 共用表单锁。新增成功后表单已移除，单独锁住配对操作。
   const actions = [
-    ["#enrollBtn", () => generate()], ["#pairCopy", copyPair], ["#mirrorPair", copyPair],
+    ["#enrollBtn", () => generate(!!retryCode)], ["#pairCopy", copyPair], ["#mirrorPair", copyPair],
     ["#shortInstallCopy", () => copyInstall(install)],
     ["#mirrorInstallCopy", () => copyInstall(mirrorInstall)]
   ];
@@ -3324,9 +3398,25 @@ function tabSettings(s, current) {
   bindAction("#tokenBtn", async () => {
     if (!current() || !confirm("重新生成后，旧 Token 和未使用的注册码立即失效，需要在 VPS 上重新运行安装命令。继续？")) return;
     clearEnroll?.("如需重新配对，请生成新注册码。");
-    const r = await api(`/api/servers/${s.id}/token`, {method: "POST"});
-    if (!current()) return;
-    refreshInstallCommands(r.token); toast("已重新生成 Token");
+    const rotation = tokenRotation = {previous:$("#cmd")?.textContent};
+    refreshInstallCommands(null);
+    try {
+      let result, failure;
+      try { result = await api(`/api/servers/${s.id}/token`, {method:"POST"}); }
+      catch (err) { failure = err; }
+      if (!current()) return;
+      // 请求失败也可能已经写入。并发轮换时不可从响应到达的顺序推断最新值。
+      if (failure || (rotation.observed && rotation.observed !== result.token &&
+          installCmd(rotation.observed) !== rotation.previous)) {
+        const latest = await api(`/api/servers/${s.id}`);
+        if (!current() || latest.id !== s.id) return;
+        result = latest;
+      }
+      refreshInstallCommands(result.token);
+      toast(failure ? "未能确认重置结果，已同步面板当前 Token" : "已同步最新 Token");
+    } finally {
+      if (tokenRotation === rotation) tokenRotation = null;
+    }
   }, true);
   bindAction("#resetBtn", async () => {
     if (!current() || !confirm(`立即重置“${s.name}”的流量？当前周期会保存到历史。`)) return;
@@ -3490,15 +3580,16 @@ function drawLatency() {
     return;
   }
   const rows = ts.map(t => ({ts: t}));
+  const byTime = new Map(rows.map(row => [row.ts, row]));
   const bucket = d.bucket || 60;
   const gaps = vis.map(([t]) => Math.ceil(((t.interval || 60) + 5) / bucket) * bucket);
   vis.forEach(([t]) => {
-    const m = new Map(t.points.map(p => [p[0], p]));
-    let lat = ts.map(x => m.has(x) ? m.get(x)[1] : null);
+    // 每个目标单独做中位数平滑，其他任务的采样时间不参与窗口。
+    let lat = t.points.map(p => p[1]);
     if (LAT.smooth) lat = smooth(lat);
-    ts.forEach((x, i) => {
-      if (!m.has(x)) return;
-      rows[i]["l" + t.id] = lat[i]; rows[i]["p" + t.id] = m.get(x)[2];
+    t.points.forEach(([x, , loss], i) => {
+      const row = byTime.get(x);
+      row["l" + t.id] = lat[i]; row["p" + t.id] = loss;
     });
   });
   const rng = d.end - d.start > 86400 ? "multi" : "1h";
@@ -3821,7 +3912,7 @@ function openRange() {
         ${statWells([[g ? "分组下行" : "全部下行", fb(d.rx), "rx"], [g ? "分组上行" : "全部上行", fb(d.tx), "tx"]])}
         <div class="table-wrap" style="margin-top:10px">
           <table class="num">
-            <thead><tr><th>服务器</th><th>下行</th><th>上行</th><th>合计</th><th>计费用量</th></tr></thead>
+            <thead><tr><th>服务器</th><th>下行</th><th>上行</th><th>合计</th><th>预估计费</th></tr></thead>
             <tbody>${sorted.map(x => `<tr data-id="${x.id}" style="cursor:pointer">
               <td>${esc(x.name)}<br><span class="hint">${BILLING[x.billing]}</span></td>
               <td>${fb(x.rx)}</td><td>${fb(x.tx)}</td><td>${fb(x.rx + x.tx)}</td><td>${fb(x.used)}</td></tr>`).join("")}
@@ -3829,7 +3920,7 @@ function openRange() {
             </tbody>
           </table>
         </div>
-        <p class="hint" style="margin-top:10px">点击某台服务器可查看它在这段时间的每日明细。</p>
+        <p class="hint" style="margin-top:10px">按各节点当前规则估算整个区间的计费用量。点击节点查看每日明细，实际账单见“周期”。</p>
       </div>`;
     $("#gResult").querySelectorAll("tr[data-id]").forEach(tr => tr.onclick = async () => {
       CUR = +tr.dataset.id; TAB = "range"; DRANGE = {...GRANGE}; await renderDetail();

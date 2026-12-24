@@ -78,9 +78,14 @@ sh() {
 }
 probe_agent() {
   cmp "$d/install.sh" install.sh && cmp "$2" agent.sh || exit 85
-  [ "$#" -eq 8 ] && [ "$3" = --server ] && [ "$4" = https://panel.test:8443 ] &&
+  [ "$3" = --server ] && [ "$4" = https://panel.test:8443 ] &&
     [ "$5" = --token ] && [ "$6" = PRIVATE_agent_token_123 ] &&
     [ "$7" = --interval ] && [ "$8" = 7 ] || exit 86
+  if [ -n "$EXPECTED_IFACE" ]; then
+    [ "$#" -eq 10 ] && [ "$9" = --iface ] && [ "${10}" = "$EXPECTED_IFACE" ] || exit 92
+  else
+    [ "$#" -eq 8 ] || exit 93
+  fi
   echo AGENT
   return "$RC"
 }
@@ -98,12 +103,19 @@ class BootstrapTests(unittest.TestCase):
         cls.tmp.mkdir(mode=0o755)
         subprocess.run([sys.executable, "tools/build_install_site.py", BASE, "--out", str(cls.site)], check=True)
 
-    def simulate(self, entry, mode="ok", wget=False, rc=0, pairing=None):
+    def simulate(self, entry, mode="ok", wget=False, rc=0, pairing=None, config=None, iface=""):
         source = (self.site / entry).read_text(encoding="utf8")
         self.assertNotIn("@@", source)
         if entry in ("a", "ma"):
             self.assertIn('. "$d/install.sh"', source)
             source = source.replace('. "$d/install.sh"', 'probe_agent "$@"')
+            source = source.replace("/etc/vps-traffic/agent.conf", '"$TEST_CONF"')
+            source = source.replace("/sys/class/net/", "$TEST_NET/")
+            conf = self.folder / "agent.conf"
+            if config is None:
+                conf.unlink(missing_ok=True)
+            else:
+                conf.write_bytes(config.encode())
             args = "panel.test:8443 0123456789abcdefghij_-"
             if pairing is not None:
                 (self.folder / "tty").write_bytes(pairing.encode())
@@ -124,6 +136,8 @@ class BootstrapTests(unittest.TestCase):
             args = "--domain panel.test --port 8888"
         script = MOCK + "\nset -- " + args + "\n" + source
         env = dict(os.environ, SITE=self.site.as_posix(), TMPDIR=self.tmp.as_posix(),
+                   TEST_CONF=(self.folder / "agent.conf").as_posix(), EXPECTED_IFACE=iface,
+                   TEST_NET=(self.folder / "net").as_posix(),
                    TTY=(self.folder / "tty").as_posix(), FORCE="1" if mode == "force" else "0",
                    TEST_UNIT=(self.folder / "test.service").as_posix(), VT_DOWNLOADER="wget" if wget else "",
                    MODE=mode, RC=str(rc), REF=PIN["commit"], SHA=PIN["install_sha256"])
@@ -163,6 +177,30 @@ class BootstrapTests(unittest.TestCase):
             self.assertIn("https://gh-proxy.com/", log)
             self.assertEqual(log.count("/api/enroll"), 1)
         self.simulate("a", rc=42)
+
+    def test_repair_preserves_live_interface_for_same_panel_only(self):
+        for name in ("eth7.42", "bad+name", "a"*16):
+            device = self.folder / "net" / name
+            device.mkdir(parents=True)
+            (device / "ifindex").write_bytes(b"7\n")
+        # 若引导脚本执行配置而非按键读取，下面的 exit 会阻止模拟安装。
+        same = 'SERVER="https://panel.test:8443"\nTOKEN="old_token"\nINTERVAL=90\nexit 94\n'
+        for entry in ("a", "ma"):
+            for config, iface in [
+                (None, ""),
+                (same + 'IFACE="eth7.42"\n', "eth7.42"),
+                ('SERVER="https://panel.test:8443/"\r\nIFACE="eth7.42"  \r\n', "eth7.42"),
+                ("SERVER=https://PANEL.test:8443/\nIFACE=eth7.42\n", "eth7.42"),
+                ('SERVER="https://other.test:8443"\nIFACE=eth7.42\n', ""),
+                ('SERVER="https://panel.test"\nIFACE=eth7.42\n', ""),
+                (same + "IFACE=eth9\n", ""),
+                (same + "IFACE=bad+name\n", ""),
+                (same + "IFACE=" + "a"*16 + "\n", ""),
+                (same + "IFACE=auto\n", ""),
+            ]:
+                with self.subTest(entry=entry, config=config):
+                    log = self.simulate(entry, config=config, iface=iface, wget=entry == "ma")
+                    self.assertIn("AGENT", log)
 
     def test_fail_closed(self):
         for wget in (True, False):

@@ -144,6 +144,20 @@ test("演示版新增延迟目标有测量值，未上报节点不生成历史",
   assert.deepEqual(pending.latency.tasks[0].points,[]);
 });
 
+test("演示版拒绝空日期、无效日期、未来和保留期外的查询",async()=>{
+  const api=demo();
+  await api("login","POST",{password:"demo"});
+  const now=(await api("meta")).now;
+  const day=n=>new Date((now+8*3600+n*86400)*1000).toISOString().slice(0,10);
+  for (const path of ["range","servers/1/daily"]) {
+    for (const query of ["start=&end=","start="+day(0),"start=2026-02-30&end="+day(0),
+                           "start="+day(-401)+"&end="+day(0),"start="+day(0)+"&end="+day(1)])
+      await api(path+"?"+query,"GET",{},400);
+  }
+  for (const d of ["",day(1),day(-401)]) await api("servers/1/hourly?date="+d,"GET",{},400);
+  assert.equal((await api("servers/1/daily?start="+day(-2)+"&end="+day(0))).length,3);
+});
+
 test("演示版设置校验失败后不改变任何字段",async()=>{
   const api = demo();
   await api("login","POST",{password:"demo"});

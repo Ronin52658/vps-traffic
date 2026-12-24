@@ -450,7 +450,7 @@ const keepLogin = on => { try { on ? localStorage.setItem(LS_KEY, String(Date.no
       return R(200, {start, end, bucket, tasks});
     }
     if (sub === "hourly") {
-      const a = fromIso(qs.get("date") || iso(now));
+      const a = detailDay(qs.get("date") ?? iso(now), now);
       return R(200, Array.from({length: 24}, (_, h) => { const v = s.hourly.get(a + h * H) || [0, 0]; return {hour: h, rx: v[0], tx: v[1]}; }));
     }
     if (sub === "cycles") {
@@ -470,7 +470,7 @@ const keepLogin = on => { try { on ? localStorage.setItem(LS_KEY, String(Date.no
       return R(200, {token: s.token});
     }
     if (sub === "enroll" && method === "POST") {
-      if ("reuse_code" in body && s.enrollment?.expires > now) {
+      if ("reuse_code" in body && s.enrollment?.expires > now && s.enrollment.expires <= now + 600) {
         if (body.reuse_code !== s.enrollment.code)
           return R(409, {error: "已有其他有效注册码", enrollment_conflict: true});
         return R(200, {code:s.enrollment.code, expires_in:s.enrollment.expires - now});
@@ -480,17 +480,27 @@ const keepLogin = on => { try { on ? localStorage.setItem(LS_KEY, String(Date.no
     }
     return R(405, {error: "method not allowed"});
   }
-  const today0 = now => dayStart(now);
+  function detailDay(day, now) {
+    if (!/^(?:20\d\d|21\d\d|2200)-\d\d-\d\d$/.test(day) || iso(fromIso(day)) !== day)
+      throw new Error("日期格式须为有效的 YYYY-MM-DD");
+    const start = fromIso(day), today = dayStart(now);
+    if (start > today) throw new Error("查询日期不能晚于面板今天");
+    if (start < today - 399 * D) throw new Error("查询包含已过期的明细，请查看历史周期");
+    return start;
+  }
   function parseRange(qs, now) {
-    if (qs.get("start") && qs.get("end")) {
-      const a = fromIso(qs.get("start")), b = fromIso(qs.get("end"));
+    if (qs.has("start") || qs.has("end")) {
+      if (!qs.get("start") || !qs.get("end")) throw new Error("请同时提供开始日期和结束日期");
+      const a = detailDay(qs.get("start"), now), b = detailDay(qs.get("end"), now);
       if (b < a) throw new Error("结束日期不能早于开始日期");
       const days = Math.round((b - a) / D) + 1;
       if (days > 400) throw new Error("区间最长 400 天");
       return [a, days];
     }
-    const days = Math.max(1, Math.min(+(qs.get("days") || 30), 400));
-    return [today0(now) - (days - 1) * D, days];
+    const n = qs.get("days") ?? "30";
+    if (!/^[+-]?\d+$/.test(n)) throw new Error("天数须为整数");
+    const days = Math.max(1, Math.min(+n, 400));
+    return [dayStart(now) - (days - 1) * D, days];
   }
 
   const realFetch = window.fetch.bind(window);

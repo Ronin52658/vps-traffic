@@ -27,6 +27,25 @@ agent_main() {
   server="https://$1"
   # 先下载并验证，断网或镜像损坏不消耗注册码。
   agent_download
+  # 同一面板重置 Token 后重新配对时，保留仍然存在的指定网卡。
+  # 只解析 SERVER 和 IFACE，不执行旧配置，不沿用旧凭据或上报间隔。
+  conf=/etc/vps-traffic/agent.conf
+  old_iface=""
+  if [ -f "$conf" ]; then
+    old_iface=$(LC_ALL=C awk -v target="$server" '
+      function endpoint(url) { sub(/\/$/, "", url); sub(/:443$/, "", url); return tolower(url) }
+      /^(SERVER|IFACE)=/ {
+        value=substr($0, index($0, "=")+1)
+        sub(/[[:space:]]+$/, "", value)
+        if (value ~ /^".*"$/) value=substr(value, 2, length(value)-2)
+        if ($0 ~ /^SERVER=/) server=value
+        else iface=value
+      }
+      END {
+        if (endpoint(server)==endpoint(target) && iface!="auto" && iface!="." && iface!=".." &&
+            length(iface)<=15 && iface ~ /^[A-Za-z0-9_.@:-]+$/) print iface
+      }' "$conf")
+  fi
   # 新面板会在核销前拒绝版本冲突；旧面板仍需在响应后检查。
   printf '{"code":"%s","commit":"%s","install_sha256":"%s"}' "$2" "$ref" "$ih" > "$d/request"
   status=""
@@ -59,6 +78,9 @@ agent_main() {
   (
     set +u
     set -- --agent-file "$d/agent.sh" --server "$server" --token "$token" --interval "$interval"
+    if [ -n "$old_iface" ] && [ -f "/sys/class/net/$old_iface/ifindex" ]; then
+      set -- "$@" --iface "$old_iface"
+    fi
     . "$d/install.sh"
   )
 }

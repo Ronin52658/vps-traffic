@@ -99,6 +99,28 @@ class EnrollmentTests(unittest.TestCase):
         self.assertEqual(redeem(renewal["code"]).status, 403)
         self.assertEqual(redeem(replacement).status, 200)
 
+    def test_copy_after_clock_rollback_replaces_future_code(self):
+        code = self.issue()
+        self.now.return_value = T - 3600
+        result = self.reuse(code)
+        self.assertEqual(result.status, 200)
+        replacement = json.loads(result.data)
+        self.assertEqual(replacement["expires_in"], 600)
+        self.assertNotEqual(replacement["code"], code)
+        self.assertEqual(redeem(replacement["code"]).status, 200)
+        self.now.return_value = T
+        self.assertEqual(redeem(code).status, 403)
+
+    def test_invalid_enrollment_cannot_revive_after_clock_correction(self):
+        for invalid_time in (T - 3600, T + 600):
+            with self.subTest(invalid_time=invalid_time):
+                self.now.return_value = T
+                code = self.issue()
+                self.now.return_value = invalid_time
+                self.assertEqual(redeem(code).status, 403)
+                self.now.return_value = T + 585
+                self.assertEqual(redeem(code).status, 403)
+
     def test_copy_never_replaces_another_windows_active_code(self):
         first = self.issue()
         current = self.issue()

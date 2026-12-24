@@ -504,6 +504,11 @@ def offline_after(last_interval=0):
     return max(OFFLINE_AFTER, max(REPORT_INTERVAL, IDLE_INTERVAL, last_interval) * 2 + 30)
 
 
+def fresh_report(now, timestamp, limit):
+    # 查询时间为整秒，实测速率保留小数。允许一秒取整误差，拒绝校时前的未来时间。
+    return timestamp is not None and timestamp > 0 and -1 <= now - timestamp <= limit
+
+
 def set_notify(enabled=None, after=None):
     changes = {"offline_after": after}
     if enabled is not None:
@@ -715,9 +720,9 @@ def issue_enrollment(conn, sid, body=None):
         code = body["reuse_code"]
         if not isinstance(code, str) or (code and not re.fullmatch(r"[A-Za-z0-9_-]{22}", code)):
             raise ValueError("注册码格式无效")
-        row = conn.execute("SELECT digest, expires FROM enrollments WHERE server_id=? AND expires>?",
-                           (sid, now)).fetchone()
-        if row:
+        row = conn.execute("SELECT digest, expires FROM enrollments WHERE server_id=?", (sid,)).fetchone()
+        # 剩余时间超过完整有效期意味着时钟已回拨。和过期码一样，在本事务内用新码替换。
+        if row and 0 < row["expires"] - now <= ENROLL_TTL:
             if not code or not hmac.compare_digest(row["digest"], hashlib.sha256(code.encode("ascii")).digest()):
                 return None
             return {"code": code, "expires_in": row["expires"] - now}
@@ -735,12 +740,13 @@ def redeem_enrollment(code):
     digest = hashlib.sha256(code.encode("ascii")).digest()
     with txn() as conn:
         # 在同一事务内核销，提交成功之后才能向客户端发送凭证。
-        row = conn.execute("SELECT token FROM servers JOIN enrollments ON servers.id=enrollments.server_id "
+        row = conn.execute("SELECT token,expires FROM servers JOIN enrollments ON servers.id=enrollments.server_id "
                            "WHERE digest=?", (digest,)).fetchone()
         if not row:
             return None
-        cur = conn.execute("DELETE FROM enrollments WHERE digest=? AND expires>?", (digest, int(time.time())))
-        if cur.rowcount != 1:
+        # 已观察到过期或时钟异常的码也从库中删除，之后再校时不能让它重新有效。
+        cur = conn.execute("DELETE FROM enrollments WHERE digest=?", (digest,))
+        if cur.rowcount != 1 or not 0 < row["expires"] - int(time.time()) <= ENROLL_TTL:
             return None
         return (f"{row['token']} {REPORT_INTERVAL} {AGENT_PIN['commit']} "
                 f"{AGENT_PIN['install_sha256']}\n").encode("ascii")
@@ -942,7 +948,7 @@ def flush_recovered(now=None):
             row = conn.execute("""SELECT name,last_seen,last_interval FROM servers
                                   WHERE id=? AND notify_offline=1 AND alive_state='online'""", (sid,)).fetchone()
             # 检查线程可能因休眠延迟，数据库中的在线标记此时还未更新。
-            if row and (now is None or now - row["last_seen"] <= offline_after(row["last_interval"])):
+            if row and (now is None or fresh_report(now, row["last_seen"], offline_after(row["last_interval"]))):
                 items.append((row["name"], elapsed))
     if not items:
         return
@@ -1217,6 +1223,7 @@ def report_samples(conn, sid, body, now, rx, tx):
     measured_rx = measured_tx = total_cs = 0
     previous = 0
     total_rx = total_tx = 0
+    oldest = local_midnight(hourly_window(now)[0])
     for i, row in enumerate(rows):
         if not isinstance(row, list) or len(row) != 5 or any(type(v) is not int for v in row):
             raise ValueError("invalid sample")
@@ -1229,7 +1236,7 @@ def report_samples(conn, sid, body, now, rx, tx):
         if seq <= last:
             continue
         cs = elapsed_cs[i] if elapsed_cs else 0
-        if not now - HOURLY_KEEP_DAYS * 86400 <= end <= now + 300:
+        if not oldest <= end <= now + 300:
             start = end = now
             cs = 0
         # 测速按单调时钟的百分秒，避免 2.99 秒、3.01 秒被算成 2 秒、4 秒。
@@ -1290,9 +1297,15 @@ def credit_traffic(conn, srv, current, sample, touched):
         hour, stop = hour_slice(start, end)
         cycle = current
         if start < current["start_ts"]:
-            cycle = conn.execute("""SELECT * FROM cycles WHERE server_id=? AND start_ts<=?
+            cycle = conn.execute("""SELECT * FROM cycles WHERE server_id=? AND closed=1 AND start_ts<=?
                                      AND end_ts>? ORDER BY start_ts DESC,id DESC LIMIT 1""",
-                                 (sid, start, start)).fetchone() or current
+                                 (sid, start, start)).fetchone()
+            if cycle is None:
+                # 样本可能比首个已知周期早。把无归属前缀并入最先相交的非空周期，
+                # 仍在该周期末尾切分。全段都不与历史相交时才回退到当前周期。
+                cycle = conn.execute("""SELECT * FROM cycles WHERE server_id=? AND closed=1
+                                         AND start_ts>? AND start_ts<? AND end_ts>start_ts
+                                         ORDER BY start_ts,id LIMIT 1""", (sid, start, end)).fetchone() or current
         if cycle["end_ts"] is not None and cycle["end_ts"] > start:
             stop = min(stop, cycle["end_ts"])
         if stop < end:
@@ -1360,7 +1373,7 @@ def handle_report(token, body, ip=""):
         if not samples:
             # 重发可刷新心跳，但不能延长旧测速的有效期。重启后若没有测速时间则等待新样本。
             measured_at = LAST_REPORT.get(srv["id"])
-            valid = (measured_at is not None and now - measured_at <= offline_after(srv["last_interval"]))
+            valid = fresh_report(now, measured_at, offline_after(srv["last_interval"]))
             conn.execute("UPDATE servers SET last_seen=?, last_interval=?, rate_valid=? WHERE id=?",
                          (now, interval, srv["rate_valid"] if valid else 0, srv["id"]))
             return 200, {"ok": True, "interval": interval, "probes": probes_for(conn, srv["id"])}
@@ -1739,14 +1752,29 @@ def server_summary(conn, srv, now):
         total_tx += tx
     t0 = today_start(now)
     m0 = local_midnight(datetime.fromtimestamp(now, TZ).date().replace(day=1))
-    td = conn.execute("""SELECT COALESCE(SUM(CASE WHEN ts>=? THEN rx END),0) rx,
-                                COALESCE(SUM(CASE WHEN ts>=? THEN tx END),0) tx,
-                                COALESCE(SUM(rx),0) mrx, COALESCE(SUM(tx),0) mtx
-                         FROM traffic_hourly WHERE server_id=? AND ts BETWEEN ? AND ?""",
-                      (t0, t0, srv["id"], m0, now)).fetchone()
+    bounds = (srv["id"], m0, now)
+    try:
+        td = conn.execute("""SELECT COALESCE(SUM(CASE WHEN ts>=? THEN rx END),0) rx,
+                                    COALESCE(SUM(CASE WHEN ts>=? THEN tx END),0) tx,
+                                    COALESCE(SUM(rx),0) mrx, COALESCE(SUM(tx),0) mtx
+                             FROM traffic_hourly WHERE server_id=? AND ts BETWEEN ? AND ?""",
+                          (t0, t0, *bounds)).fetchone()
+    except sqlite3.OperationalError as exc:
+        if str(exc) != "integer overflow":
+            raise
+        # 保留常规 SQL 聚合性能。仅超出 64 位时用 Python 整数逐行累加，避免浮点舍入。
+        td = {"rx": 0, "tx": 0, "mrx": 0, "mtx": 0}
+        for ts, rx, tx in conn.execute("SELECT ts,rx,tx FROM traffic_hourly "
+                                       "WHERE server_id=? AND ts BETWEEN ? AND ?", bounds):
+            td["mrx"] += rx
+            td["mtx"] += tx
+            if ts >= t0:
+                td["rx"] += rx
+                td["tx"] += tx
     limit = offline_after(srv["last_interval"])
-    online = now - srv["last_seen"] <= limit
-    measured = online and srv["rate_valid"] and now - LAST_REPORT.get(srv["id"], srv["last_seen"]) <= limit
+    online = fresh_report(now, srv["last_seen"], limit)
+    # 重发也会更新 last_seen，重启后在收到新测速样本前不能用它代替测速时间。
+    measured = online and srv["rate_valid"] and fresh_report(now, LAST_REPORT.get(srv["id"]), limit)
     ip4 = srv["ip4"] if now - srv["ip4_at"] <= IP_FRESH else ""
     ip6 = srv["ip6"] if now - srv["ip6_at"] <= IP_FRESH else ""
     # 兼容字段也遵循双栈地址的过期规则，早期数据库没有分协议时间戳时按上报时间判断。
@@ -1828,28 +1856,41 @@ def network_trend(conn, gid, hours, now):
 
 
 def _parse_day(v):
+    # Python 3.11 起 fromisoformat 也接受紧凑日期和 ISO 周日期，接口只接收日历日期。
+    if not isinstance(v, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", v):
+        raise ValueError("日期格式须为 YYYY-MM-DD")
     d = date.fromisoformat(v)
     if not 2000 <= d.year <= 2200:
         raise ValueError("日期超出范围")
     return d
 
 
-def check_hourly_retention(start_d, now):
-    earliest = datetime.fromtimestamp(now, TZ).date() - timedelta(days=HOURLY_KEEP_DAYS - 1)
+def hourly_window(now):
+    """查询、清理和补报都按面板时区的日历日计算，夏令时换回时不能提前删掉首小时。"""
+    today = datetime.fromtimestamp(now, TZ).date()
+    return today - timedelta(days=HOURLY_KEEP_DAYS - 1), today
+
+
+def check_hourly_retention(start_d, now, end_d=None):
+    earliest, today = hourly_window(now)
     if start_d < earliest:
         raise ValueError(f"查询包含已过期的明细，请从 {earliest.isoformat()} 起查询。更早的用量请查看历史周期。")
+    if (end_d or start_d) > today:
+        raise ValueError(f"查询日期不能晚于面板今天（{today.isoformat()}）")
 
 
 def parse_range(qs, now):
     """start/end 为 YYYY-MM-DD（含首尾两天）；没给时用 days 往回推"""
-    if qs.get("start") and qs.get("end"):
+    if "start" in qs or "end" in qs:
+        if not qs.get("start") or not qs.get("end"):
+            raise ValueError("请同时提供开始日期和结束日期")
         start_d = _parse_day(qs["start"][0])
         end_d = _parse_day(qs["end"][0])
         if end_d < start_d:
             raise ValueError("结束日期不能早于开始日期")
         if (end_d - start_d).days + 1 > MAX_RANGE_DAYS:
             raise ValueError(f"区间最长 {MAX_RANGE_DAYS} 天")
-        check_hourly_retention(start_d, now)
+        check_hourly_retention(start_d, now, end_d)
         return start_d, end_d
     days = max(1, min(int(qs.get("days", ["30"])[0]), MAX_RANGE_DAYS))
     end_d = datetime.fromtimestamp(now, TZ).date()
@@ -1858,9 +1899,17 @@ def parse_range(qs, now):
 
 def range_totals(conn, start_d, end_d):
     t0, t1 = local_midnight(start_d), local_midnight(end_d + timedelta(days=1))
-    rows = conn.execute("SELECT server_id, COALESCE(SUM(rx),0) rx, COALESCE(SUM(tx),0) tx FROM traffic_hourly "
-                        "WHERE ts>=? AND ts<? GROUP BY server_id", (t0, t1)).fetchall()
-    sums = {r["server_id"]: (r["rx"], r["tx"]) for r in rows}
+    try:
+        rows = conn.execute("SELECT server_id, COALESCE(SUM(rx),0) rx, COALESCE(SUM(tx),0) tx FROM traffic_hourly "
+                            "WHERE ts>=? AND ts<? GROUP BY server_id", (t0, t1)).fetchall()
+        sums = {r["server_id"]: (r["rx"], r["tx"]) for r in rows}
+    except sqlite3.OperationalError as exc:
+        if str(exc) != "integer overflow":
+            raise
+        sums = {}
+        for sid, rx, tx in conn.execute("SELECT server_id,rx,tx FROM traffic_hourly WHERE ts>=? AND ts<?", (t0, t1)):
+            down, up = sums.get(sid, (0, 0))
+            sums[sid] = down + rx, up + tx
     out = []
     for srv in conn.execute("SELECT id, name, billing FROM servers ORDER BY sort, id").fetchall():
         rx, tx = sums.get(srv["id"], (0, 0))
@@ -2011,7 +2060,7 @@ def maintenance_loop():
             with txn() as conn:
                 for srv in conn.execute("SELECT * FROM servers").fetchall():
                     ensure_cycle(conn, srv, now)
-                conn.execute("DELETE FROM traffic_hourly WHERE ts<?", (now - HOURLY_KEEP_DAYS * 86400,))
+                conn.execute("DELETE FROM traffic_hourly WHERE ts<?", (local_midnight(hourly_window(now)[0]),))
                 conn.execute("DELETE FROM metrics_minute WHERE ts<?", (now - METRICS_KEEP_DAYS * 86400,))
 
             # 每小时收缩一次 WAL 文件并更新查询统计，长期运行也不会越来越大、越来越慢
@@ -2644,7 +2693,9 @@ class Handler(BaseHTTPRequestHandler):
         self._renew = False
         self._sid = None
         u = urllib.parse.urlparse(self.path)
-        path, qs = u.path, urllib.parse.parse_qs(u.query)
+        # 明细查询显式传空日期时应提示错误，避免被当作未传参数而展示默认区间。
+        date_query = u.path == "/api/range" or u.path.endswith(("/daily", "/hourly"))
+        path, qs = u.path, urllib.parse.parse_qs(u.query, keep_blank_values=date_query)
         try:
             why = self.transport_ok()
             if why:

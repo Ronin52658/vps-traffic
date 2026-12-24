@@ -24,7 +24,7 @@ function setup() {
   });
   const run = src=>vm.runInContext(src,ctx);
   run(main.slice(0,main.indexOf('fetch("/api/site")')));
-  run('api=fakeApi; META.tz="Asia/Shanghai"; Date.now=()=>Date.parse("2026-12-15T12:00:00+08:00");');
+  run('const realApi=api, realFillAltInstall=fillAltInstall; api=fakeApi; META.tz="Asia/Shanghai"; Date.now=()=>Date.parse("2026-12-15T12:00:00+08:00");');
   const query = day => {
     get("#rStart").value = get("#rEnd").value = day;
     get("#rGo").onclick();
@@ -164,9 +164,109 @@ for(const type of ["汇总","单台"]) {
   });
 }
 
-test("每日明细应保留最后选中的小时图日期",async()=>{
+test("手动换期的两份账单各用实际周期读数和原计费规则，整天查询独立统计",async()=>{
+  const {run,ctx,queue,get,query} = setup();
+  const chips = [0,1].map(i=>({dataset:{i:String(i)}}));
+  ctx.document.querySelectorAll = sel => sel===".chips .chip" ? chips : [];
+  const day = "2026-12-15", boundary = Date.parse(day+"T01:00:00+08:00")/1000;
+  const current = {id:2,start:boundary,end:null,closed:false,billing:"sum",rx:40,tx:10,used:50};
+  const previous = {id:1,start:boundary-90000,end:boundary,closed:true,billing:"out",rx:100,tx:20,used:20};
+  const daily = [{date:day,rx:140,tx:30}];
+  const cycles = rows => {
+    const req = queue.shift();
+    assert.equal(req.path,"/api/servers/1/cycles");
+    req.resolve(rows);
+  };
+  const result = async rows => {
+    const req = queue.shift();
+    assert.match(req.path,/^\/api\/servers\/1\/daily\?/);
+    req.resolve(rows);
+    await nextTurn();
+    return get("#rangeResult").innerHTML.replace(/<[^>]+>/g," ").replace(/\s+/g," ");
+  };
+  const opening = run('CUR=1; tabRange({billing:"sum"})');
+  cycles([current,previous]);
+  await opening;
+  const first = await result(daily);
+  assert.match(first,/40 B.*10 B/);
+  assert.match(first,/双向相加.*50 B/);
+  assert.match(first,/整天|自然日/);
+  // 补报使已结周期上行增加 2 B，切换快捷项时必须重新获取账单。
+  chips[1].onclick();
+  cycles([current,{...previous,tx:22,used:22}]);
+  await nextTurn();
+  const updated = [{date:day,rx:140,tx:32}];
+  const prior = await result(updated);
+  assert.match(prior,/100 B.*22 B/);
+  assert.match(prior,/仅上行.*22 B/);
+  query(day);
+  const custom = await result(updated);
+  assert.match(custom,/双向相加.*172 B/);
+  assert.doesNotMatch(custom,/仅上行/);
+  // 周期查询慢于后发的日期查询时，旧账单不得覆盖新结果或篡改选择的日期。
+  chips[0].onclick();
+  const pending = queue.shift();
+  assert.equal(pending.path,"/api/servers/1/cycles");
+  query("2026-12-10");
+  const newest = await result([{date:"2026-12-10",rx:11,tx:32}]);
+  assert.match(newest,/43 B/);
+  pending.resolve([current,previous]);
+  await nextTurn();
+  assert.equal(queue.length,0);
+  assert.equal(get("#rStart").value,"2026-12-10");
+  assert.equal(run("DRANGE.start"),"2026-12-10");
+});
+
+test("零流量日和小时的峰值是零，绘图分母不会生成无效坐标",()=>{
+  const {run} = setup();
+  for (const bytes of [0,1,90]) {
+    const chart = run('barChart([{rx:0,tx:0},{rx:0,tx:'+bytes+'}],()=>"x",()=>{})');
+    assert.ok(chart.includes("峰值 "+bytes+" B"));
+    assert.doesNotMatch(chart,/NaN|Infinity/);
+  }
+});
+
+test("面板时区的夏令时回拨日有 25 小时，卡片与详情仍显示次日重置",()=>{
+  const {run} = setup();
+  run('META.tz="America/New_York"; Date.now=()=>Date.parse("2026-11-01T00:00:00-04:00");'+
+    'const dstNode={billing:"sum",quota_gb:1,cycle:{start:Date.now()/1000,end:Date.parse("2026-11-02T00:00:00-05:00")/1000,used:0,rx:0,tx:0}}');
+  assert.equal(run("cycleInfo(dstNode).daysLeft"),1);
+  assert.match(run("meter(dstNode)"),/1 天后重置/);
+  run('Date.now=()=>Date.parse("2026-11-02T00:00:00-05:00")');
+  assert.equal(run("cycleInfo(dstNode).daysLeft"),0);
+});
+
+for (const daily of [true,false]) test((daily?"每日":"区间")+"只在点击日期柱时加载小时图，悬停不切换日期",async()=>{
   const {run,ctx,queue,get} = setup();
-  ctx.setTimeout = (fn,ms)=>{if(ms===250) fn();};
+  const bars = [0,1].map(i=>({dataset:{i:String(i)}}));
+  ctx.document.querySelectorAll = sel=>sel.endsWith(" rect.hit") ? bars : [];
+  ctx.setTimeout = fn=>fn();
+  run('CUR=1');
+  const pending = run(daily?'tabDaily()':'tabRange({billing:"sum"})');
+  if (!daily) {
+    queue.shift().resolve([]);
+    await nextTurn();
+  }
+  queue.shift().resolve(["2026-12-08","2026-12-09"].map(date=>({date,rx:4,tx:5})));
+  await pending;
+  await nextTurn();
+  bars[0].onmouseenter?.();
+  assert.equal(queue.length,0);
+  bars[0].onclick();
+  assert.equal(queue.length,1);
+  assert.equal(queue[0].path,"/api/servers/1/hourly?date=2026-12-08");
+  bars[1].onmouseenter?.();
+  assert.equal(queue.length,1);
+  assert.match(get(daily?"#readout":"#rReadout").textContent,/2026-12-08/);
+  assert.equal(bars[0].dataset.selected,"true");
+  bars[1].onclick();
+  assert.equal(bars[0].dataset.selected,undefined);
+  assert.equal(bars[1].dataset.selected,"true");
+  assert.equal(queue[1].path,"/api/servers/1/hourly?date=2026-12-09");
+});
+
+test("每日明细应保留最后选中的小时图日期",async()=>{
+  const {run,queue,get} = setup();
   run('CUR=1;loadHourly("2026-12-08");loadHourly("2026-12-09")');
   const data = [{hour:0,rx:5,tx:3}];
   queue[1].resolve(data);
@@ -195,8 +295,7 @@ test("快速切换区间后忽略旧错误，关闭页面后不写回",async()=>
 });
 
 test("新查询会清空之前的小时图，迟到的小时请求不能重新打开它",async()=>{
-  const {run,queue,get,query,ctx} = setup();
-  ctx.setTimeout = (fn,ms)=>{if(ms===250) fn();};
+  const {run,queue,get,query} = setup();
   const pending = run('CUR=1; tabRange({billing:"sum"})');
   queue.shift().resolve([{start:Date.parse("2026-12-01T00:00:00+08:00")/1000,closed:false}]);
   await pending;
@@ -294,6 +393,21 @@ const latency = (seconds,ms) => ({
   start:1796054400-seconds,end:1796054400,bucket:60,
   tasks:[{id:1,name:"test",kind:"icmp",host:"sample.invalid",interval:60,
     stats:{last:ms,last_loss:0,loss:0,jitter:0,error:false},points:[]}]
+});
+
+test("延迟平滑按各目标自己的样本计算，隐藏高频目标不能改变低频目标的曲线",()=>{
+  const {run,ctx} = setup();
+  const low = [10,10,100,10,10].map((ms,i)=>[i*300,ms,0]);
+  const high = Array.from({length:21},(_,i)=>[i*60,30,0]);
+  ctx.input = {start:0,end:1200,bucket:60,tasks:[
+    {id:1,name:"low",interval:300,points:low},{id:2,name:"high",interval:60,points:high}
+  ]};
+  run('LAT.data=input; LAT.smooth=true; lineChart=rows=>{if ("l1" in rows[0]) globalThis.mid=rows.find(r=>r.ts===600).l1; return ""}; drawLatency()');
+  assert.equal(ctx.mid,10);
+  run("LAT.hidden.add(2); drawLatency()");
+  assert.equal(ctx.mid,10);
+  run("LAT.smooth=false; drawLatency()");
+  assert.equal(ctx.mid,100);
 });
 
 test("延迟查询切换时段、节点后，旧数据与旧错误均不写回",async()=>{
@@ -398,6 +512,158 @@ function enrollRequest(queue, id, reuseCode) {
 function checkPairLock(get,locked) {
   for (const id of ["#manualPair","#enrollWget"]) assert.equal(!!get(id).disabled,locked,id);
 }
+
+function tokenEditor() {
+  const page = enrollmentEditor(), {run,get,copied} = page;
+  const box = get("#altBox"), buttons = ["altOff","altMir"].map(copy=>{
+    const button = get('[data-copy="'+copy+'"]');
+    button.dataset = {copy};
+    return button;
+  });
+  box.querySelector = sel => box.innerHTML ? get(sel) : null;
+  box.querySelectorAll = () => buttons;
+  run('CUR=7; TAB="settings"; detailHead=()=>""; fillAltInstall=realFillAltInstall;'+
+    'offlineInstallCmd=t=>"offline-"+t; mirrorCmd=t=>"mirror-"+t;'+
+    'tabSettings({id:7,name:"node",token:"original"},()=>CUR===7)');
+  // 模拟浏览器解析设置页模板后已有的三个命令节点。
+  for (const [id,prefix] of [["#cmd","install"],["#altOff","offline"],["#altMir","mirror"]])
+    get(id).textContent = prefix+"-original";
+  function checkCommands(token) {
+    const expected = token ? ["install-","offline-","mirror-"].map(prefix=>prefix+token) : [];
+    assert.deepEqual(["#cmd","#altOff","#altMir"].map(id=>get(id).textContent),token ? expected : ["","",""]);
+    copied.length = 0;
+    for (const b of [get("#copyBtn"),...buttons]) if (!b.disabled) b.onclick();
+    assert.deepEqual(copied,expected);
+  }
+  return {...page,checkCommands};
+}
+
+test("重置 Token 时撤下三条含凭据的命令，成功后只显示新值",async()=>{
+  for (const seen of ["original","local","other"]) {
+    const {run,get,queue,checkCommands} = tokenEditor();
+    checkCommands("original");
+    const rotate = get("#tokenBtn").onclick();
+    const post = queue.shift();
+    assert.equal(post.path,"/api/servers/7/token");
+    checkCommands(null);
+    const poll = run("updateDetailHead()");
+    queue.shift().resolve({id:7,token:seen});
+    await poll;
+    checkCommands(null);
+    post.resolve({token:"local"});
+    if (seen==="other") {
+      // 本页和另一窗口都完成轮换，不能凭响应到达顺序猜测最终值。
+      await nextTurn();
+      const verify = queue.shift();
+      assert.equal(verify.path,"/api/servers/7");
+      verify.resolve({id:7,token:"other"});
+    }
+    await rotate;
+    assert.equal(queue.length,0);
+    checkCommands(seen==="other"?"other":"local");
+  }
+});
+
+test("重置 Token 响应丢失后先核实，复查也失败时等待下次轮询再允许复制",async()=>{
+  for (const failAgain of [false,true]) {
+    const {run,get,queue,checkCommands} = tokenEditor();
+    const rotate = get("#tokenBtn").onclick();
+    queue.shift().reject(Error("offline"));
+    await nextTurn();
+    checkCommands(null);
+    const verify = queue.shift();
+    assert.equal(verify.path,"/api/servers/7");
+    if (failAgain) verify.reject(Error("offline"));
+    else verify.resolve({id:7,token:"confirmed"});
+    await rotate;
+    if (failAgain) {
+      checkCommands(null);
+      const poll = run("updateDetailHead()");
+      queue.shift().resolve({id:7,token:"confirmed"});
+      await poll;
+    }
+    checkCommands("confirmed");
+  }
+});
+
+test("仅当前节点详情的 404 可以关闭侧栏，网络错误和旧请求不能关闭新页面",async()=>{
+  for (const variant of ["deleted","offline","other"]) {
+    const {run,get,queue} = tokenEditor();
+    get("#panel").textContent = "active";
+    const poll = run("updateDetailHead()");
+    if (variant==="other") run('openSheet("other node")');
+    const status = variant==="offline" ? 503 : 404;
+    queue.shift().reject(Object.assign(Error("failed"),{status}));
+    await poll.catch(()=>{});
+    assert.equal(get("#panel").textContent,variant==="deleted"?"":"active");
+  }
+});
+
+test("配对或重置请求超过 20 秒时中止网络请求，释放表单锁和待写入计数",async()=>{
+  for (const action of ["#shortInstallCopy","#tokenBtn"]) {
+    const {ctx,run,get,copied} = tokenEditor();
+    const timers = new Map(), signals = [];
+    ctx.AbortController = AbortController;
+    ctx.setTimeout = (fn,ms)=>{ timers.set(fn,ms); return fn; };
+    ctx.clearTimeout = fn=>timers.delete(fn);
+    ctx.fetch = async (path,options)=>{
+      if (path==="/api/servers/7") return Response.json({id:7,token:"x".repeat(24),cycle:{},today:{}});
+      signals.push(options.signal);
+      return new Promise((resolve,reject)=>{
+        options.signal?.addEventListener("abort",()=>reject(new DOMException("aborted","AbortError")));
+      });
+    };
+    run("api=realApi");
+    const pending = get(action).onclick();
+    assert.equal(run("pendingWrites"),1);
+    assert.equal(signals.length,1);
+    assert.equal(signals[0]?.aborted,false);
+    const timeout = [...timers].find(([,ms])=>ms===20000);
+    assert.ok(timeout);
+    timeout[0]();
+    assert.equal(signals[0].aborted,true);
+    await pending;
+    assert.equal(run("pendingWrites"),0);
+    assert.equal(get(action).disabled,false);
+    assert.deepEqual(copied,[]);
+    checkPairLock(get,false);
+  }
+});
+
+test("核验已有注册码断网后隐藏命令，联网重试仍带上原码而不与自身冲突",async()=>{
+  for (const status of [undefined,503,429]) {
+    const {run,get,queue,copied} = enrollmentEditor();
+    run('tabSettings({id:7,name:"existing",token:"original"},()=>true)');
+    const first = get("#shortInstallCopy").onclick();
+    enrollRequest(queue,7,"").resolve(enrollment);
+    await first;
+    const retry = get("#mirrorInstallCopy").onclick();
+    enrollRequest(queue,7,enrollment.code).reject(Object.assign(Error("offline"),{status}));
+    await retry;
+    checkPairLock(get,false);
+    assert.equal(copied.length,1);
+    assert.equal(get("#shortInstall").textContent,"");
+    assert.equal(get("#mirrorInstall").textContent,"");
+    get("#manualPair").checked = true;
+    get("#manualPair").onchange();
+    assert.equal(get("#pairInfo").textContent,"");
+    if (status===429) {
+      const retryManual = get("#enrollBtn").onclick();
+      enrollRequest(queue,7,enrollment.code).resolve({...enrollment,expires_in:500});
+      await retryManual;
+      assert.equal(get("#pairInfo").textContent,pair);
+      assert.equal(copied.length,1);
+    }
+    get("#manualPair").checked = false;
+    get("#manualPair").onchange();
+    const online = get("#shortInstallCopy").onclick();
+    enrollRequest(queue,7,enrollment.code).resolve({...enrollment,expires_in:468});
+    await online;
+    assert.equal(copied.length,2);
+    assert.equal(copied[1],copied[0]);
+    assert.match(get("#enrollStatus").textContent,/07:48/);
+  }
+});
 
 test("Agent 固定版本无效时不提供只会复制注释的按钮",()=>{
   const {run,get,copied} = enrollmentEditor();
@@ -767,6 +1033,7 @@ test("新增节点默认单行安装，切换手动模式保留注册码，过�
   run("Date.now=()=>Date.parse('2026-12-15T12:09:59+08:00')");
   await verifiedCopy(copy,1);
   assert.match(get("#enrollStatus").textContent,/00:01/);
+  assert.match(get("#enrollStatus").textContent,/建议重新生成/);
   run("Date.now=()=>Date.parse('2026-12-15T12:10:00+08:00')");
   const renew = get("#mirrorInstallCopy").onclick();
   assert.equal(copied.length,4);
@@ -858,8 +1125,15 @@ for (const selector of ["#tokenBtn","#resetBtn","#delBtn"]) {
     action.onclick(); form.onsubmit(submitEvent);
     assert.equal(queue.length,1);
     assert.equal(action.disabled,true);
-    queue[0].reject(new Error("offline")); await first;
-    assert.match(get("#toast").textContent,/offline/);
+    queue[0].reject(new Error("offline"));
+    if (selector==="#tokenBtn") {
+      await nextTurn();
+      const verify=queue.pop();
+      assert.equal(verify.path,"/api/servers/1");
+      verify.resolve({id:1,token:"verified"});
+    }
+    await first;
+    assert.match(get("#toast").textContent,selector==="#tokenBtn" ? /未能确认重置结果/ : /offline/);
     assert.equal(action.disabled,false);
     const second=action.onclick();
     queue[1].resolve({token:"new"}); await second;
@@ -889,7 +1163,7 @@ test("分组和延迟目标的删除、保存互斥，失败后允许重试",asy
 test("取消重置不写入，离开详情后旧操作的错误不能传给新页面",async()=>{
   const {run,get,ctx,queue}=serverEditor();
   ctx.confirm=()=>false;
-  run('tabSettings({id:1,name:"first"},()=>true)');
+  run('const firstPage=detailSeq; tabSettings({id:1,name:"first"},()=>firstPage===detailSeq)');
   await get("#resetBtn").onclick();
   assert.equal(queue.length,0);
   assert.equal(get("#tokenBtn").disabled,false);
