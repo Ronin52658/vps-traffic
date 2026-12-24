@@ -72,6 +72,63 @@ class EnrollmentTests(unittest.TestCase):
         self.assertNotIn(self.token, result.data)
         return obj["code"]
 
+    def reuse(self, code):
+        return Request("/api/servers/1/enroll", {"reuse_code": code}, admin=True, csrf=True)
+
+    def test_copy_reuses_code_without_extending_expiration(self):
+        initial = self.reuse("")
+        self.assertEqual(initial.status, 200)
+        code = json.loads(initial.data)["code"]
+        for elapsed in (1, 300, 599):
+            self.now.return_value = T + elapsed
+            result = self.reuse(code)
+            self.assertEqual(result.status, 200)
+            self.assertEqual(json.loads(result.data), {"code": code, "expires_in": 600 - elapsed})
+        self.now.return_value = T + 600
+        expired = self.reuse(code)
+        self.assertEqual(expired.status, 200)
+        renewal = json.loads(expired.data)
+        self.assertEqual(renewal["expires_in"], 600)
+        self.assertNotEqual(renewal["code"], code)
+        self.assertEqual(redeem(code).status, 403)
+        self.assertEqual(redeem(renewal["code"]).status, 200)
+        consumed = self.reuse(renewal["code"])
+        self.assertEqual(consumed.status, 200)
+        replacement = json.loads(consumed.data)["code"]
+        self.assertNotEqual(replacement, renewal["code"])
+        self.assertEqual(redeem(renewal["code"]).status, 403)
+        self.assertEqual(redeem(replacement).status, 200)
+
+    def test_copy_never_replaces_another_windows_active_code(self):
+        first = self.issue()
+        current = self.issue()
+        for candidate in ("", first):
+            result = self.reuse(candidate)
+            self.assertEqual(result.status, 409)
+            self.assertEqual(json.loads(result.data), {
+                "error": "已有其他有效注册码，请确认后再重新生成。", "enrollment_conflict": True})
+        self.assertEqual(redeem(current).status, 200)
+
+    def test_invalid_reuse_code_does_not_issue_or_replace(self):
+        code = self.issue()
+        for malformed in (None, False, 0, [], {}, " ", "a"*21, "a"*23, "a"*21+";", code+"\n"):
+            with self.subTest(malformed=malformed):
+                self.assertEqual(self.reuse(malformed).status, 400)
+        self.assertEqual(redeem(code).status, 200)
+
+    def test_simultaneous_first_copy_has_one_winner(self):
+        barrier = Barrier(3, timeout=10)
+
+        def copy(_):
+            barrier.wait()
+            return self.reuse("")
+
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            results = list(pool.map(copy, range(3)))
+        self.assertEqual(sorted(r.status for r in results), [200, 409, 409])
+        code = next(json.loads(r.data)["code"] for r in results if r.status == 200)
+        self.assertEqual(redeem(code).status, 200)
+
     def test_install_base(self):
         meta = Request("/api/meta", method="GET", admin=True)
         self.assertEqual(json.loads(meta.data)["install_base"], vt.INSTALL_BASE)

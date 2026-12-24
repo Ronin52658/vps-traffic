@@ -378,13 +378,27 @@ function enrollmentEditor() {
   const copied = [];
   ctx.confirm = () => true;
   ctx.saveCopy = text => copied.push(text);
-  run('copyText=saveCopy; META.install_base="https://get.example.com/vt";'+
+  run('copyText=(...args)=>{++copySeq;saveCopy(...args)}; META.install_base="https://get.example.com/vt";'+
     'META.base_url="https://traffic.example.com:8443"; META.agent={local_only:false};');
   return {...page,copied};
 }
 
 const enrollment = {code:"Ab-_123456789012345678",expires_in:600};
 const pair = "traffic.example.com:8443 " + enrollment.code;
+function enrollRequest(queue, id, reuseCode) {
+  assert.equal(queue.length,1);
+  const req = queue.shift();
+  assert.equal(req.path,"/api/servers/"+id+"/enroll");
+  assert.equal(req.options.method,"POST");
+  if (reuseCode === undefined) assert.ok(!req.options.body);
+  else assert.deepEqual(JSON.parse(req.options.body),{reuse_code:reuseCode});
+  return req;
+}
+
+function checkPairLock(get,locked) {
+  for (const id of ["#manualPair","#enrollWget"]) assert.equal(!!get(id).disabled,locked,id);
+}
+
 test("Agent 固定版本无效时不提供只会复制注释的按钮",()=>{
   const {run,get,copied} = enrollmentEditor();
   run('META.agent=null;tabSettings({id:7,name:"node",token:"original"},()=>true)');
@@ -410,11 +424,12 @@ test("另一页面重置 Token，当前设置页在刷新后更新安装命令�
   queue.shift().resolve({id:7,token:"remote"});
   await poll;
   get("#copyBtn").onclick();
-  get("#pairCopy").onclick();
+  await get("#pairCopy").onclick();
   assert.deepEqual(copied,["install-remote"]);
   assert.deepEqual(ctx.altTokens,["original","remote"]);
   assert.equal(get("#pairInfo").textContent,"");
-  assert.equal(get("#enrollCmd").textContent,"");
+  assert.equal(get("#shortInstall").textContent,"");
+  assert.equal(get("#mirrorInstall").textContent,"");
   const oldPoll = run("updateDetailHead()");
   const reset = get("#tokenBtn").onclick();
   queue.pop().resolve({token:"local"});
@@ -438,9 +453,220 @@ function expectedEntry(path, wget = false, extra = "") {
     (wget ? "VT_DOWNLOADER=wget " : "") + 'sh -c "${s:?}"' + extra + ")";
 }
 
-test("安装和升级入口都可直接复制，切换下载工具不生成注册码，命令不含节点凭据",()=>{
+test("已有节点首次复制按需生成，普通和镜像安装复用同一码，升级不带配对信息",async()=>{
+  for (const first of ["shortInstall","mirrorInstall"]) {
+    const {run,get,queue,copied} = enrollmentEditor();
+    run('tabSettings({id:7,name:"existing",token:"original"},()=>true)');
+    assert.equal(queue.length,0);
+    assert.equal(get("#shortInstall").textContent,"");
+    const pending = get("#"+first+"Copy").onclick();
+    get("#mirrorInstallCopy").onclick();
+    get("#tokenBtn").onclick();
+    checkPairLock(get,true);
+    enrollRequest(queue,7,"").resolve(enrollment);
+    await pending;
+    checkPairLock(get,false);
+    assert.deepEqual(copied,[expectedEntry(first==="shortInstall"?"a":"ma",false," sh "+pair)]);
+    for (const wget of [true,false]) {
+      get("#enrollWget").checked = wget;
+      get("#enrollWget").onchange();
+      for (const [id,path] of [["shortInstall","a"],["mirrorInstall","ma"],["shortUpgrade","u"],["mirrorUpgrade","mu"]]) {
+        const copy = get("#"+id+"Copy").onclick();
+        if (path.endsWith("a")) {
+          checkPairLock(get,true);
+          enrollRequest(queue,7,enrollment.code).resolve({...enrollment,expires_in:321});
+        } else assert.equal(queue.length,0);
+        await copy;
+        checkPairLock(get,false);
+        assert.match(get("#enrollStatus").textContent,/05:21/);
+        const expected = expectedEntry(path,wget,path.endsWith("a")?" sh "+pair:"");
+        assert.equal(copied.pop(),expected);
+        assert.equal(get("#"+id).textContent,expected);
+      }
+    }
+    assert.equal(queue.length,0);
+  }
+});
+
+test("注册码已核销时只复制服务端签发的新码，直连和镜像同时更新",async()=>{
   const {run,get,queue,copied} = enrollmentEditor();
   run('tabSettings({id:7,name:"existing",token:"original"},()=>true)');
+  const first = get("#shortInstallCopy").onclick();
+  enrollRequest(queue,7,"").resolve(enrollment);
+  await first;
+  const next = get("#mirrorInstallCopy").onclick();
+  const replacement = "B"+enrollment.code.slice(1);
+  enrollRequest(queue,7,enrollment.code).resolve({...enrollment,code:replacement});
+  await next;
+  const suffix = " sh traffic.example.com:8443 "+replacement;
+  assert.deepEqual(copied,[expectedEntry("a",false," sh "+pair),expectedEntry("ma",false,suffix)]);
+  assert.equal(get("#shortInstall").textContent,expectedEntry("a",false,suffix));
+  assert.equal(get("#mirrorInstall").textContent,expectedEntry("ma",false,suffix));
+});
+
+test("另一窗口已生成注册码时撤下本页旧码，只有主动重发才可换码",async()=>{
+  const {run,get,queue,copied} = enrollmentEditor();
+  run('tabSettings({id:7,name:"existing",token:"original"},()=>true)');
+  const first = get("#shortInstallCopy").onclick();
+  enrollRequest(queue,7,"").resolve(enrollment);
+  await first;
+  const checking = get("#mirrorInstallCopy").onclick();
+  const err = Object.assign(Error("其他窗口已生成注册码"),{enrollmentConflict:true});
+  enrollRequest(queue,7,enrollment.code).reject(err);
+  await checking;
+  checkPairLock(get,false);
+  assert.equal(get("#shortInstall").textContent,"");
+  assert.equal(get("#mirrorInstall").textContent,"");
+  assert.equal(get("#pairInfo").textContent,"");
+  assert.equal(get("#enrollBtn").hidden,false);
+  assert.equal(queue.length,0);
+  const issue = get("#enrollBtn").onclick();
+  const replacement = "B"+enrollment.code.slice(1);
+  enrollRequest(queue,7).resolve({...enrollment,code:replacement});
+  await issue;
+  assert.deepEqual(copied,[expectedEntry("a",false," sh "+pair)]);
+  assert.equal(get("#shortInstall").textContent,expectedEntry("a",false," sh traffic.example.com:8443 "+replacement));
+});
+
+test("安装配对请求迟到时不得覆盖用户随后复制的升级命令",async()=>{
+  for (const [install,upgrade,path] of [["shortInstall","mirrorUpgrade","mu"],["mirrorInstall","shortUpgrade","u"]]) {
+    const {run,get,queue,copied} = enrollmentEditor();
+    run('tabSettings({id:7,name:"existing",token:"original"},()=>true)');
+    const pending = get("#"+install+"Copy").onclick();
+    const req = enrollRequest(queue,7,"");
+    await get("#"+upgrade+"Copy").onclick();
+    req.resolve(enrollment);
+    await pending;
+    assert.deepEqual(copied,[expectedEntry(path)]);
+    checkPairLock(get,false);
+  }
+});
+
+test("剪贴板延迟拒绝时只允许当前命令回退复制，不能写回已撤下的凭据",async()=>{
+  for (const action of ["current","upgrade","rotate","close"]) {
+    const {ctx,run,get} = setup();
+    const pending = [], fallback = [];
+    ctx.window = {isSecureContext:true};
+    ctx.navigator = {clipboard:{writeText:text=>new Promise((resolve,reject)=>{
+      pending.push({text,resolve,reject});
+    })}};
+    const ta = {style:{},setAttribute(){},focus(){},select(){},setSelectionRange(){},remove(){}};
+    ctx.document.createElement = () => ta;
+    ctx.document.body.appendChild = () => {};
+    ctx.document.execCommand = op => { assert.equal(op,"copy"); fallback.push(ta.value); return true; };
+    const src = get("#shortInstall");
+    src.isConnected = true;
+    src.textContent = expectedEntry("a",false," sh "+pair);
+    run('copyText($("#shortInstall").textContent,$("#shortInstall"))');
+    const first = pending.shift();
+    assert.equal(first.text,src.textContent);
+    if (action === "upgrade") {
+      const upgrade = get("#shortUpgrade");
+      upgrade.isConnected = true;
+      upgrade.textContent = expectedEntry("u");
+      run('copyText($("#shortUpgrade").textContent,$("#shortUpgrade"))');
+      pending.shift().resolve();
+      await nextTurn();
+    }
+    if (action === "rotate") src.textContent = "";
+    if (action === "close") run("hideSheet()");
+    first.reject(Error("clipboard denied"));
+    await nextTurn();
+    assert.deepEqual(fallback,action==="current"?[first.text]:[],action);
+  }
+});
+
+test("配对请求期间轮询发现其他窗口重置 Token，迟到响应不能重新显示或复制旧码",async()=>{
+  const {run,get,queue,copied} = enrollmentEditor();
+  run('CUR=7; TAB="settings"; detailHead=()=>""; tabSettings({id:7,name:"node",token:"original"},()=>true)');
+  get("#cmd").textContent="install-original";
+  const pending = get("#shortInstallCopy").onclick();
+  const req = enrollRequest(queue,7,"");
+  const poll = run("updateDetailHead()");
+  queue.shift().resolve({id:7,token:"remote"});
+  await poll;
+  req.resolve(enrollment);
+  await pending;
+  assert.deepEqual(copied,[]);
+  assert.equal(get("#cmd").textContent,"install-remote");
+  assert.equal(get("#shortInstall").textContent,"");
+  assert.equal(get("#mirrorInstall").textContent,"");
+  checkPairLock(get,false);
+});
+
+test("新增完成页轮询同步其他窗口重置的 Token，离开后不继续查询",async()=>{
+  const {run,get,queue,form,copied} = enrollmentEditor();
+  run(main.slice(main.indexOf("function startLive()"),main.indexOf('document.addEventListener("visibilitychange"')));
+  run('let ticking=false; groupsAt=Date.now(); refresh=async()=>{}; openAdd()');
+  get("#sheet").classList.contains = () => true;
+  const saved = form.onsubmit(submitEvent);
+  queue.shift().resolve({id:9,token:"original"});
+  await nextTurn();
+  enrollRequest(queue,9).resolve(enrollment);
+  await saved;
+  get("#cmd").textContent = "install-original";
+  assert.equal(get("#shortInstall").textContent,expectedEntry("a",false," sh "+pair));
+  await run("liveTick()");
+  const req = queue.shift();
+  assert.equal(req.path,"/api/servers/9");
+  req.resolve({id:9,token:"remote"});
+  await nextTurn();
+  get("#copyBtn").onclick();
+  assert.deepEqual(copied,["install-remote"]);
+  assert.equal(get("#shortInstall").textContent,"");
+  assert.equal(get("#mirrorInstall").textContent,"");
+  run('openSheet("other page")');
+  await run("liveTick()");
+  assert.equal(queue.length,0);
+});
+
+test("系统时钟回拨不能延长注册码倒计时，按实际经过的时间撤下旧码",async()=>{
+  const {ctx,run,get,queue} = enrollmentEditor();
+  let elapsed = 0;
+  ctx.performance = {now:()=>elapsed};
+  run('tabSettings({id:7,name:"existing",token:"original"},()=>true)');
+  const pending = get("#shortInstallCopy").onclick();
+  enrollRequest(queue,7,"").resolve(enrollment);
+  await pending;
+  run("Date.now=()=>Date.parse('2026-12-15T11:00:00+08:00')");
+  elapsed = 599000;
+  get("#enrollWget").onchange();
+  assert.match(get("#enrollStatus").textContent,/00:01/);
+  elapsed = 600000;
+  get("#enrollWget").onchange();
+  assert.match(get("#enrollStatus").textContent,/过期/);
+  assert.equal(get("#shortInstall").textContent,"");
+  assert.equal(get("#mirrorInstall").textContent,"");
+});
+
+test("仅明确的注册码冲突响应允许提示主动重发",async()=>{
+  const {ctx,run} = setup();
+  for (const [status,flag,expected] of [[409,true,true],[409,false,false],[503,true,false]]) {
+    ctx.reply = {ok:false,status,json:async()=>({error:"conflict",enrollment_conflict:flag})};
+    await assert.rejects(run('readReply(reply,"/api/servers/7/enroll",true)'),err=>!!err.enrollmentConflict===expected);
+  }
+});
+
+test("生成失败或页面切换时不复制空命令、手动命令或过期凭据",async()=>{
+  const {run,get,queue,copied} = enrollmentEditor();
+  run('tabSettings({id:7,name:"existing",token:"original"},()=>true)');
+  const fail = get("#mirrorInstallCopy").onclick();
+  queue.shift().reject(Error("offline"));
+  await fail;
+  checkPairLock(get,false);
+  assert.match(get("#enrollStatus").textContent,/offline/);
+  const late = get("#shortInstallCopy").onclick();
+  run('openSheet("another node")');
+  queue.shift().resolve(enrollment);
+  await late;
+  assert.deepEqual(copied,[]);
+});
+
+test("手动配对模式下可复制不带凭据的命令，切换下载工具不生成注册码",async()=>{
+  const {run,get,queue,copied} = enrollmentEditor();
+  run('tabSettings({id:7,name:"existing",token:"original"},()=>true)');
+  get("#manualPair").checked = true;
+  get("#manualPair").onchange();
   const markup = get("#tabBody").innerHTML;
   const wget = get("#enrollWget");
   for (const useWget of [false,true,false]) {
@@ -451,16 +677,18 @@ test("安装和升级入口都可直接复制，切换下载工具不生成注�
       assert.ok(markup.includes('id="'+id+'Copy"'));
       const cmd = expectedEntry(path,useWget);
       assert.equal(get("#"+id).textContent,cmd);
-      get("#"+id+"Copy").onclick();
+      await get("#"+id+"Copy").onclick();
       assert.equal(copied.pop(),cmd);
     }
   }
   assert.equal(queue.length,0);
 });
 
-test("方法二的镜像安装与升级可复制短命令，配对信息与主入口共享",async()=>{
+test("手动配对模式下镜像安装与升级可复制短命令，配对信息与主入口共享",async()=>{
   const {run,get,queue,copied} = enrollmentEditor();
   run('tabSettings({id:7,name:"existing",token:"original"},()=>true)');
+  get("#manualPair").checked = true;
+  get("#manualPair").onchange();
   const markup = run('altInstallHtml("original")');
   const wget = get("#enrollWget");
   for (const useWget of [false,true]) {
@@ -471,17 +699,22 @@ test("方法二的镜像安装与升级可复制短命令，配对信息与主�
       assert.ok(markup.includes('id="'+id+'Copy"'));
       const cmd = expectedEntry(path,useWget);
       assert.equal(get("#"+id).textContent,cmd);
-      get("#"+id+"Copy").onclick();
+      await get("#"+id+"Copy").onclick();
       assert.equal(copied.pop(),cmd);
     }
   }
   assert.equal(queue.length,0);
   assert.match(markup,/id="mirrorPair"/);
   const issue = get("#enrollBtn").onclick();
-  queue.shift().resolve(enrollment);
+  enrollRequest(queue,7).resolve(enrollment);
   await issue;
-  get("#mirrorPair").onclick();
+  const copyPair = get("#mirrorPair").onclick();
+  checkPairLock(get,true);
+  enrollRequest(queue,7,enrollment.code).resolve({...enrollment,expires_in:582});
+  await copyPair;
+  checkPairLock(get,false);
   assert.deepEqual(copied,[pair]);
+  assert.match(get("#enrollStatus").textContent,/09:42/);
   assert.equal(queue.length,0);
   const reset = get("#tokenBtn").onclick();
   queue.shift().resolve({token:"rotated"});
@@ -495,41 +728,55 @@ test("方法二的镜像安装与升级可复制短命令，配对信息与主�
   assert.match(fallback,/id="altUpgrade"/);
 });
 
-test("新增节点自动生成配对信息，单行安装可选，过期后只有无凭据的命令可复制",async()=>{
+test("新增节点默认单行安装，切换手动模式保留注册码，过期后复制会自动换码",async()=>{
   const {run,get,form,queue,copied} = enrollmentEditor();
   run("openAdd()");
   const saved = form.onsubmit(submitEvent);
   queue.shift().resolve({id:9,token:"long-term"});
   await nextTurn();
-  const req = queue.shift();
-  assert.equal(req.path,"/api/servers/9/enroll");
-  assert.equal(req.options.method,"POST");
-  req.resolve(enrollment);
+  enrollRequest(queue,9).resolve(enrollment);
   await saved;
   assert.match(get("#addBody").innerHTML,/<details[^>]*>[\s\S]*install-long-term/);
   const suffix = " sh " + pair;
-  const cmd = get("#enrollCmd"), copy = get("#enrollCopy"), wget = get("#enrollWget");
+  const cmd = get("#shortInstall"), copy = get("#shortInstallCopy"), wget = get("#enrollWget");
   const info = get("#pairInfo"), pairCopy = get("#pairCopy");
+  const manual = get("#manualPair");
+  assert.equal(cmd.textContent,expectedEntry("a",false,suffix));
+  manual.checked = true;
+  manual.onchange();
+  assert.equal(cmd.textContent,expectedEntry("a"));
   assert.equal(info.textContent,pair);
-  pairCopy.onclick();
+  const verifiedCopy = async (button,expires_in=600) => {
+    const pending = button.onclick();
+    checkPairLock(get,true);
+    enrollRequest(queue,9,enrollment.code).resolve({...enrollment,expires_in});
+    await pending;
+    checkPairLock(get,false);
+  };
+  await verifiedCopy(pairCopy);
+  manual.checked = false;
+  manual.onchange();
   assert.equal(cmd.textContent,expectedEntry("a",false,suffix));
   assert.match(get("#enrollStatus").textContent,/10:00/);
-  copy.onclick();
+  await verifiedCopy(copy);
   wget.checked = true;
   wget.onchange();
-  copy.onclick();
+  await verifiedCopy(copy);
   assert.deepEqual(copied,[pair,expectedEntry("a",false,suffix),expectedEntry("a",true,suffix)]);
-  assert.equal(info.textContent,pair);
+  assert.equal(info.textContent,"");
   run("Date.now=()=>Date.parse('2026-12-15T12:09:59+08:00')");
-  pairCopy.onclick();
+  await verifiedCopy(copy,1);
   assert.match(get("#enrollStatus").textContent,/00:01/);
   run("Date.now=()=>Date.parse('2026-12-15T12:10:00+08:00')");
-  pairCopy.onclick();
-  copy.onclick();
+  const renew = get("#mirrorInstallCopy").onclick();
   assert.equal(copied.length,4);
   assert.equal(info.textContent,"");
   assert.equal(cmd.textContent,"");
-  assert.match(get("#enrollStatus").textContent,/过期/);
+  assert.equal(get("#mirrorInstall").textContent,"");
+  const replacement = "B"+enrollment.code.slice(1);
+  enrollRequest(queue,9,"").resolve({...enrollment,code:replacement});
+  await renew;
+  assert.equal(copied.pop(),expectedEntry("ma",true,suffix.replace(enrollment.code,replacement)));
   get("#shortUpgradeCopy").onclick();
   assert.equal(copied.pop(),expectedEntry("u",true));
 });
@@ -538,7 +785,7 @@ test("打开节点设置不自动重发注册码，生成失败可重试，重�
   const {run,get,queue} = enrollmentEditor();
   run('tabSettings({id:7,name:"existing",token:"original"},()=>true)');
   assert.equal(queue.length,0);
-  const btn = get("#enrollBtn"), cmd = get("#enrollCmd");
+  const btn = get("#enrollBtn"), cmd = get("#shortInstall");
   const failed = btn.onclick();
   btn.onclick();
   assert.equal(queue.length,1);
@@ -550,7 +797,7 @@ test("打开节点设置不自动重发注册码，生成失败可重试，重�
   queue.shift().resolve(enrollment);
   await retry;
   assert.equal(cmd.textContent,expectedEntry("a",false," sh "+pair));
-  assert.equal(get("#pairInfo").textContent,pair);
+  assert.equal(get("#mirrorInstall").textContent,expectedEntry("ma",false," sh "+pair));
   const reset = get("#tokenBtn").onclick();
   queue.shift().resolve({token:"rotated"});
   await reset;

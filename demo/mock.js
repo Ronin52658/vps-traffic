@@ -464,8 +464,20 @@ const keepLogin = on => { try { on ? localStorage.setItem(LS_KEY, String(Date.no
       s.cycles.push({id: nextCycle++, start: now, end: nextB(s, now), closed: false, rx: 0, tx: 0, quota_gb: s.quota_gb, billing: s.billing});
       return R(200, {ok: true});
     }
-    if (sub === "token" && method === "POST") { s.token = tok(); return R(200, {token: s.token}); }
-    if (sub === "enroll" && method === "POST") return R(200, {code: tok().slice(0, 22), expires_in: 600});
+    if (sub === "token" && method === "POST") {
+      delete s.enrollment;
+      s.token = tok();
+      return R(200, {token: s.token});
+    }
+    if (sub === "enroll" && method === "POST") {
+      if ("reuse_code" in body && s.enrollment?.expires > now) {
+        if (body.reuse_code !== s.enrollment.code)
+          return R(409, {error: "已有其他有效注册码", enrollment_conflict: true});
+        return R(200, {code:s.enrollment.code, expires_in:s.enrollment.expires - now});
+      }
+      s.enrollment = {code:tok().slice(0, 22), expires:now + 600};
+      return R(200, {code:s.enrollment.code, expires_in:600});
+    }
     return R(405, {error: "method not allowed"});
   }
   const today0 = now => dayStart(now);

@@ -708,12 +708,24 @@ def enroll_limited(ip):
         return False
 
 
-def issue_enrollment(conn, sid):
+def issue_enrollment(conn, sid, body=None):
+    """省略 reuse_code 表示主动重发。自动复制时只复用本窗口的有效码，不覆盖其他窗口。"""
+    now = int(time.time())
+    if body is not None and "reuse_code" in body:
+        code = body["reuse_code"]
+        if not isinstance(code, str) or (code and not re.fullmatch(r"[A-Za-z0-9_-]{22}", code)):
+            raise ValueError("注册码格式无效")
+        row = conn.execute("SELECT digest, expires FROM enrollments WHERE server_id=? AND expires>?",
+                           (sid, now)).fetchone()
+        if row:
+            if not code or not hmac.compare_digest(row["digest"], hashlib.sha256(code.encode("ascii")).digest()):
+                return None
+            return {"code": code, "expires_in": row["expires"] - now}
     code = secrets.token_urlsafe(16)
     digest = hashlib.sha256(code.encode("ascii")).digest()
     conn.execute("INSERT INTO enrollments(server_id,digest,expires) VALUES(?,?,?) "
                  "ON CONFLICT(server_id) DO UPDATE SET digest=excluded.digest, expires=excluded.expires",
-                 (sid, digest, int(time.time()) + ENROLL_TTL))
+                 (sid, digest, now + ENROLL_TTL))
     return {"code": code, "expires_in": ENROLL_TTL}
 
 
@@ -2980,9 +2992,10 @@ class Handler(BaseHTTPRequestHandler):
                 for n, sid in enumerate(ids):
                     conn.execute("UPDATE servers SET sort=? WHERE id=?", (n, sid))
             return self.send_json(200, {"ok": True})
-        if method == "POST" and path.endswith("/enroll") and not self.forwarded_https():
+        enroll = method == "POST" and path.endswith("/enroll")
+        if enroll and not self.forwarded_https():
             return self.send_json(403, {"error": "注册必须使用 HTTPS"})
-        body = self.read_json() if method == "PUT" or (method == "POST" and path == "/api/servers") else None
+        body = self.read_json() if method == "PUT" or enroll or (method == "POST" and path == "/api/servers") else None
         code, result = Handler._server_result(method, path, qs, now, body)
         return self.send_json(code, result)
 
@@ -3076,7 +3089,10 @@ class Handler(BaseHTTPRequestHandler):
             if sub == "enroll" and method == "POST":
                 if not INSTALL_BASE:
                     return 404, {"error": "未启用一次性注册"}
-                return 200, issue_enrollment(conn, sid)
+                result = issue_enrollment(conn, sid, b)
+                if result is None:
+                    return 409, {"error": "已有其他有效注册码，请确认后再重新生成。", "enrollment_conflict": True}
+                return 200, result
             if sub == "token" and method == "POST":
                 token = secrets.token_urlsafe(24)
                 conn.execute("DELETE FROM enrollments WHERE server_id=?", (sid,))

@@ -442,6 +442,8 @@ details.alt[open] summary{margin-bottom:6px}
 pre.cmd{user-select:all;-webkit-user-select:all;border-radius:12px;padding:12px;white-space:pre-wrap;word-break:break-all;font-size:12px;margin:8px 0 12px}
 .enroll-info{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin:12px 0}
 .enroll-info label{display:flex;align-items:center;cursor:pointer}
+.enroll-info b{margin-right:auto}
+.enroll-info .btn[hidden],.enroll-row .btn[hidden],#mirrorPair[hidden]{display:none}
 .enroll-info input{width:auto;margin:0;accent-color:var(--rx)}
 .enroll-note{margin-top:10px;overflow-wrap:anywhere}
 .enroll-group{border-top:1px solid var(--line);padding-top:12px;margin-top:14px}
@@ -1268,7 +1270,11 @@ function validReply(path, data, write) {
 async function readReply(r, path, write) {
   if (r.status === 401 && path !== "/api/login" && path !== "/api/password") { showLogin(); throw new Error("未登录"); }
   const data = await r.json().catch(() => null);
-  if (!r.ok) throw new Error(data?.error || r.statusText || "请求失败");
+  if (!r.ok) {
+    const error = new Error(data?.error || r.statusText || "请求失败");
+    if (r.status === 409 && data?.enrollment_conflict === true) error.enrollmentConflict = true;
+    throw error;
+  }
   if (!validReply(path,data,write)) throw new Error(write
     ? "响应异常，无法确认操作结果。请刷新页面核对后再操作。" : "面板返回的数据格式异常，请稍后重试。");
   return data;
@@ -2393,9 +2399,10 @@ function statWells(items) {
 }
 
 /* ---------- 侧滑面板 ---------- */
-let detailSeq = 0, sheetTrigger = null, clearEnroll = null;
+let detailSeq = 0, sheetTrigger = null, clearEnroll = null, addedServerId = null;
 function invalidateDetail() {
   ++detailSeq;
+  addedServerId = null;
   clearEnroll?.();
   clearEnroll = null;
   for (const controller of detailReads) controller.abort();
@@ -2461,17 +2468,17 @@ function detailHead(s) {
     ${statWells([["本周期下行", fb(c.rx), "rx"], ["本周期上行", fb(c.tx), "tx"], ["今日下行", fb(s.today.rx)], ["今日上行", fb(s.today.tx)]])}`;
 }
 async function updateDetailHead() {
-  const id = CUR, seq = detailSeq;
-  const previousCmd = TAB === "settings" ? $("#cmd")?.textContent : null;
+  const id = CUR ?? addedServerId, seq = detailSeq;
+  const previousCmd = TAB === "settings" || addedServerId ? $("#cmd")?.textContent : null;
   const s = await api(`/api/servers/${id}`);
-  if (id !== CUR || s.id !== id || seq !== detailSeq || !$("#dHead")) return;
-  $("#dHead").innerHTML = detailHead(s);
+  if (id !== (CUR ?? addedServerId) || s.id !== id || seq !== detailSeq) return;
   // 其他页面可能重置了 Token。忽略本页操作期间返回的旧快照，不重绘未保存的表单。
-  if (previousCmd && $("#cmd")?.textContent === previousCmd && !$("#tokenBtn").disabled &&
-      installCmd(s.token) !== previousCmd) {
+  if (previousCmd && $("#cmd")?.textContent === previousCmd && installCmd(s.token) !== previousCmd) {
     clearEnroll?.("Token 已更换，如需重新配对，请生成新注册码。");
     refreshInstallCommands(s.token);
   }
+  if (addedServerId || !$("#dHead")) return;
+  $("#dHead").innerHTML = detailHead(s);
   const led = $("#panel .panel-top .led"); if (led) led.className = "led" + (s.online ? " on" : "");
   if (TAB === "monitor" && $("#mInfo")) {
     $("#mInfo").innerHTML = monitorInfo(s);
@@ -3044,8 +3051,8 @@ function altInstallHtml(token) {
         <pre class="cmd" id="mirrorInstall"></pre>
         <button class="btn primary" id="mirrorInstallCopy">复制镜像安装命令</button>
       </div>
-      <p class="hint">按终端提示粘贴上方的配对信息。注册码只发给面板。</p>
-      <button class="btn" id="mirrorPair">前往生成注册码</button>
+      <p class="hint" id="mirrorHint"></p>
+      <button class="btn" id="mirrorPair" hidden>复制配对信息</button>
       <div class="enroll-row">
         <pre class="cmd" id="mirrorUpgrade"></pre>
         <button class="btn" id="mirrorUpgradeCopy">复制批量升级命令</button>
@@ -3072,9 +3079,14 @@ function refreshInstallCommands(token) {
   $("#cmd").textContent = installCmd(token);
   fillAltInstall($("#altBox"), token);
 }
-// navigator.clipboard 只在 HTTPS 或 localhost 下可用；用 IP:端口 访问时退回到 execCommand
+// 复制请求可能要等待注册码或浏览器授权，迟到的回退不能覆盖后续复制。
+let copySeq = 0;
 function copyText(t, source, message = "已复制命令") {
+  const request = ++copySeq, page = detailSeq;
+  const current = () => request === copySeq && page === detailSeq &&
+    (!source || (source.isConnected !== false && source.textContent === t));
   const fallback = () => {
+    if (!current()) return false;
     const ta = document.createElement("textarea");
     ta.value = t; ta.setAttribute("readonly", "");
     ta.style.cssText = "position:fixed;top:0;left:0;opacity:0;pointer-events:none";
@@ -3086,6 +3098,7 @@ function copyText(t, source, message = "已复制命令") {
     return ok;
   };
   const done = ok => {
+    if (!current()) return;
     if (ok) return toast(message);
     const pre = source || $("#cmd");
     if (source) {
@@ -3131,25 +3144,22 @@ function installHtml(token, added = false) {
   return `
     <div class="enroll-info">
       <b>安装 Agent</b>
+      <label><input type="checkbox" id="manualPair">手动配对</label>
       <label><input type="checkbox" id="enrollWget">使用 wget</label>
     </div>
     <div class="enroll-row">
       <pre class="cmd" id="shortInstall"></pre>
       <button class="btn primary" id="shortInstallCopy">复制安装命令</button>
     </div>
-    <p class="hint">执行后，按终端提示粘贴整行配对信息。</p>
+    <p class="hint" id="installHint"></p>
     <div class="enroll-row">
       <pre class="cmd" id="pairInfo" hidden></pre>
       <button class="btn" id="pairCopy" hidden>复制配对信息</button>
     </div>
     <div class="enroll-info">
-      <span class="hint num" id="enrollStatus">生成新码会使这台服务器的旧注册码失效。</span>
+      <span class="hint num" id="enrollStatus"></span>
       <button class="btn" id="enrollBtn">生成注册码</button>
     </div>
-    <details class="alt" id="enrollAuto" hidden><summary>无人值守安装（含一次性注册码）</summary>
-      <pre class="cmd" id="enrollCmd" hidden></pre>
-      <button class="btn" id="enrollCopy" hidden>复制单行安装命令</button>
-    </details>
     <div class="enroll-group">
       <b>升级 Agent</b>
       <div class="enroll-row">
@@ -3169,28 +3179,31 @@ function installHtml(token, added = false) {
 function bindInstall(s, bindAction) {
   if (!META.agent) return;
   fillAltInstall($("#altBox"), s.token);
-  $("#copyBtn").onclick = () => copyText($("#cmd").textContent);
+  $("#copyBtn").onclick = () => copyText($("#cmd").textContent, $("#cmd"));
   if (!canEnroll()) return;
   const seq = detailSeq, base = META.install_base, host = META.base_url.slice(8);
   const install = $("#shortInstall"), upgrade = $("#shortUpgrade");
   const mirrorInstall = $("#mirrorInstall"), mirrorUpgrade = $("#mirrorUpgrade"), mirrorPair = $("#mirrorPair");
-  const pair = $("#pairInfo"), pairCopy = $("#pairCopy"), auto = $("#enrollAuto");
-  const btn = $("#enrollBtn"), copy = $("#enrollCopy"), useWget = $("#enrollWget");
-  const status = $("#enrollStatus"), pre = $("#enrollCmd");
-  let code = "", expires = 0, timer = null;
+  const pair = $("#pairInfo"), pairCopy = $("#pairCopy"), manual = $("#manualPair");
+  const btn = $("#enrollBtn"), useWget = $("#enrollWget"), status = $("#enrollStatus");
+  const copy = $("#shortInstallCopy"), mirrorCopy = $("#mirrorInstallCopy");
+  const hint = $("#installHint"), mirrorHint = $("#mirrorHint");
+  const steadyNow = () => globalThis.performance?.now() ?? 0;
+  let code = "", expires = 0, steadyExpires = 0, timer = null, revision = 0, conflict = false;
   const clear = (message = "") => {
     if (timer !== null) clearInterval(timer);
     timer = null;
-    code = pre.textContent = pair.textContent = "";
-    pair.hidden = pairCopy.hidden = auto.hidden = pre.hidden = copy.hidden = true;
-    auto.open = false;
-    btn.textContent = "生成注册码";
-    mirrorPair.textContent = "前往生成注册码";
+    code = "";
     status.textContent = message;
+    render();
   };
-  clearEnroll = clear;
+  clearEnroll = message => {
+    ++revision;
+    conflict = false;
+    clear(message);
+  };
   const tick = () => {
-    const left = Math.ceil((expires - Date.now()) / 1000);
+    const left = Math.ceil(Math.min(expires - Date.now(), steadyExpires - steadyNow()) / 1000);
     if (left <= 0) { clear("注册码已过期，请重新生成。"); return false; }
     status.textContent = `注册码仅可用一次，${pad(Math.floor(left / 60))}:${pad(left % 60)} 后过期`;
     return true;
@@ -3201,56 +3214,89 @@ function bindInstall(s, bindAction) {
     const env = useWget.checked ? "VT_DOWNLOADER=wget " : "";
     const command = (path, args = "") =>
       `(s=$(${download} ${base}/${path}) && ${env}sh -c "\${s:?}"${args})`;
-    install.textContent = command("a");
+    const wait = !manual.checked && !code;
+    const args = manual.checked || !code ? "" : ` sh ${host} ${code}`;
+    install.hidden = mirrorInstall.hidden = wait;
+    install.textContent = wait ? "" : command("a", args);
     upgrade.textContent = command("u");
-    mirrorInstall.textContent = command("ma");
+    mirrorInstall.textContent = wait ? "" : command("ma", args);
     mirrorUpgrade.textContent = command("mu");
-    if (!code || !tick()) return;
-    pair.textContent = `${host} ${code}`;
-    pre.textContent = command("a", " sh " + pair.textContent);
-    pair.hidden = pairCopy.hidden = auto.hidden = pre.hidden = copy.hidden = false;
-    btn.textContent = "重新生成";
-    mirrorPair.textContent = "复制配对信息";
+    copy.textContent = wait ? "生成并复制安装命令" : "复制安装命令";
+    mirrorCopy.textContent = wait ? "生成并复制镜像安装命令" : "复制镜像安装命令";
+    hint.textContent = manual.checked ? "执行后，按终端提示粘贴整行配对信息。"
+      : "命令含面板域名和一次性注册码，可能出现在终端历史和进程参数中，请勿分享。";
+    mirrorHint.textContent = manual.checked ? "按终端提示粘贴配对信息。"
+      : "与普通安装共用一次性注册码，请勿分享命令。注册码只发给面板。";
+    pair.textContent = manual.checked && code ? `${host} ${code}` : "";
+    pair.hidden = pairCopy.hidden = !pair.textContent;
+    mirrorPair.hidden = !manual.checked;
+    mirrorPair.textContent = code ? "复制配对信息" : "前往生成注册码";
+    btn.hidden = wait && !conflict;
+    btn.textContent = code || conflict ? "重新生成" : "生成注册码";
+    if (code) tick();
   };
-  render();
-  useWget.onchange = render;
-  $("#shortInstallCopy").onclick = () => copyText(install.textContent, install);
+  clear("生成新码会使这台服务器的旧注册码失效。");
+  manual.onchange = useWget.onchange = render;
   $("#shortUpgradeCopy").onclick = () => copyText(upgrade.textContent, upgrade);
-  $("#mirrorInstallCopy").onclick = () => copyText(mirrorInstall.textContent, mirrorInstall);
   $("#mirrorUpgradeCopy").onclick = () => copyText(mirrorUpgrade.textContent, mirrorUpgrade);
-  mirrorPair.onclick = () => {
-    if (code && tick()) return copyText(pair.textContent, pair, "已复制配对信息");
+  // 只有明确重发才允许覆盖其他页面的有效码。复制前核对是否已兑换，不延长有效期。
+  const generate = async (reuse = false) => {
+    if (seq !== detailSeq) return false;
+    const request = ++revision, options = {method:"POST"};
+    const current = () => seq === detailSeq && request === revision;
+    const start = Date.now(), steadyStart = steadyNow();
+    manual.disabled = useWget.disabled = true;
+    if (!reuse || !code || !tick()) clear("正在生成注册码…");
+    if (reuse) options.body = JSON.stringify({reuse_code:code});
+    try {
+      const r = await api(`/api/servers/${s.id}/enroll`, options);
+      if (!current()) return false;
+      conflict = false;
+      code = r.code;
+      expires = start + r.expires_in * 1000;
+      steadyExpires = steadyStart + r.expires_in * 1000;
+      render();
+      if (code && timer === null) timer = setInterval(tick, 1000);
+      return !!code;
+    } catch (err) {
+      if (current()) {
+        conflict = !!err.enrollmentConflict;
+        clear(conflict ? "已有其他有效注册码。点击“重新生成”将使原码失效。" : `${err.message}。请重试或使用备用长命令。`);
+        toast(conflict ? "已有其他注册码，请在安装区确认是否重新生成" : "未能获取有效注册码，请重试");
+      }
+      return false;
+    } finally {
+      manual.disabled = useWget.disabled = false;
+    }
+  };
+  const copyVerified = async pre => {
+    const attempt = ++copySeq;
+    if (!await generate(true) || attempt !== copySeq || seq !== detailSeq || !code || !tick()) return;
+    if (pre.textContent) copyText(pre.textContent, pre, pre === pair ? "已复制配对信息" : "已复制命令");
+  };
+  const copyInstall = pre => manual.checked ? copyText(pre.textContent, pre) : copyVerified(pre);
+  const copyPair = () => {
+    if (!manual.checked) return;
+    if (code) return copyVerified(pair);
     btn.scrollIntoView({block:"center"});
     btn.focus();
   };
-  pairCopy.onclick = () => { if (code && tick()) copyText(pair.textContent, pair, "已复制配对信息"); };
-  copy.onclick = () => { if (code && tick()) copyText(pre.textContent, pre); };
-  const generate = async () => {
-    if (seq !== detailSeq) return;
-    clear("正在生成注册码…");
-    const start = Date.now();
-    try {
-      const r = await api(`/api/servers/${s.id}/enroll`, {method: "POST"});
-      if (seq !== detailSeq) return;
-      code = r.code;
-      expires = start + r.expires_in * 1000;
-      render();
-      if (code) timer = setInterval(tick, 1000);
-    } catch (err) {
-      if (seq === detailSeq) clear(`${err.message}。请重试或使用备用长命令。`);
-    }
-  };
-  if (bindAction) {
-    // 与重置 Token、删除和保存共用表单锁，不在打开设置时替换已复制的注册码。
-    bindAction("#enrollBtn", generate);
-  } else {
-    btn.onclick = async () => {
-      if (btn.disabled) return;
-      btn.disabled = true;
-      try { await generate(); } finally { btn.disabled = false; }
+  // 设置页与重置 Token 共用表单锁。新增成功后表单已移除，单独锁住配对操作。
+  const actions = [
+    ["#enrollBtn", () => generate()], ["#pairCopy", copyPair], ["#mirrorPair", copyPair],
+    ["#shortInstallCopy", () => copyInstall(install)],
+    ["#mirrorInstallCopy", () => copyInstall(mirrorInstall)]
+  ];
+  const buttons = actions.map(([id]) => $(id));
+  for (const [id, action] of actions) {
+    if (bindAction) bindAction(id, action);
+    else $(id).onclick = async () => {
+      if (btn.disabled || seq !== detailSeq) return;
+      buttons.forEach(button => button.disabled = true);
+      try { await action(); } finally { buttons.forEach(button => button.disabled = false); }
     };
-    return btn.onclick();
   }
+  if (!bindAction) return btn.onclick();
 }
 
 function tabSettings(s, current) {
@@ -3307,6 +3353,7 @@ function openAdd() {
       ${installHtml(r.token, true)}`;
     $("#panel").scrollTop = 0;
     $("#doneBtn").onclick = closeSheet;
+    addedServerId = r.id;
     await bindInstall(r);
   });
 }
@@ -4213,7 +4260,7 @@ async function liveTick() {
     // 分组、详情的慢请求不占用首页轮询。每个详情页同时只允许一次后台刷新。
     if (Date.now() - groupsAt > 60000) { groupsAt = Date.now(); loadGroups().catch(()=>{}); }
     await refresh(true);
-    if (CUR && $("#sheet").classList.contains("open") && detailTick !== detailSeq) {
+    if ((CUR || addedServerId) && $("#sheet").classList.contains("open") && detailTick !== detailSeq) {
       const seq = detailTick = detailSeq;
       updateDetailHead().catch(()=>{}).finally(()=>{ if (detailTick === seq) detailTick = null; });
     }

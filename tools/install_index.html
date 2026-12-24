@@ -35,7 +35,7 @@ button:hover,button:focus-visible{background:#bff65a;color:#121711}
   <p>首次安装按提示配置域名和端口，升级时沿用原设置。</p>
   <div class="row"><code>(s=$(curl -qfsSm30 @@base@@/p) &amp;&amp; sh -c "${s:?}")</code><button aria-label="复制面板安装与升级命令">复制</button></div>
   <h2>安装 Agent</h2>
-  <p>在面板中新增服务器，复制配对信息，只在目标 VPS 的终端提示后粘贴。</p>
+  <p>从面板复制安装命令即可自动配对。若使用本站的公开命令，请在面板勾选“手动配对”，按终端提示粘贴配对信息。</p>
   <div class="row"><code>(s=$(curl -qfsSm30 @@base@@/a) &amp;&amp; sh -c "${s:?}")</code><button aria-label="复制 Agent 安装命令">复制</button></div>
   <h2>升级 Agent</h2>
   <p>保留每台 VPS 的配置，无需重新配对，可批量执行。</p>
