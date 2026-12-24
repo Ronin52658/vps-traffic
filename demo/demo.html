@@ -413,7 +413,10 @@ svg.line{width:100%;height:auto;display:block;touch-action:pan-y}
 .stats strong{font-size:18px;font-weight:650}
 .chart-head{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px;flex-wrap:wrap}
 .readout{font-size:13px;color:var(--muted);min-height:20px;margin:6px 0}
+/* 窄屏的完整上下行读数可能换行，预留两行避免鼠标进入后柱子跳出指针范围。 */
+@media(max-width:460px){#readout,#rReadout{min-height:3.1em}}
 .chart-well{padding:10px 8px 4px}
+.hourly-placeholder{aspect-ratio:600/220;display:grid;place-items:center;overflow-wrap:anywhere}
 svg.chart{width:100%;height:auto;display:block}
 svg.chart rect.hit{fill:transparent;cursor:pointer}
 svg.chart rect.hit:hover{fill:color-mix(in srgb,var(--muted) 18%,transparent)}
@@ -1288,6 +1291,8 @@ html .list:not(.compact) .res>div::before{display:none}
     s.expires_on = days == null ? "" : iso(today + days * D);
     if (sd.offlineAgo) s.last_seen = now0 - sd.offlineAgo;
     const stopAt = s.last_seen;
+    const resetAt = sd.manualAgo ? today - sd.manualAgo * D + 14 * H + 23 * 60 :
+                    sd.manualSplit ? today - sd.manualSplit * D + 10 * H + 47 * 60 : null;
     // 每小时明细
     for (let k = DAYS - 1; k >= 0; k--) {
       const ds = today - k * D;
@@ -1300,26 +1305,10 @@ html .list:not(.compact) .res>div::before{display:none}
         const frac = ts + H > stopAt ? (stopAt - ts) / H : 1;
         const v = daily * GiB * W[h] * (0.65 + 0.7 * rnd()) * frac;
         const rx = Math.round(v * s.rxShare);
-        s.hourly.set(ts, [rx, Math.round(v) - rx]);
+        recordTraffic(s, ts, Math.min(ts + H, stopAt), rx, Math.round(v) - rx, resetAt);
       }
     }
-    // 周期
-    if (s.reset_type === "manual") {
-      const t = today - sd.manualAgo * D + 14 * H + 23 * 60;
-      s.cycles.push({start: first, end: t, closed: true, reason: "manual"}, {start: t, end: null, closed: false});
-    } else {
-      let b = nextB(s, first);
-      while (b <= now0) { const e = nextB(s, b); s.cycles.push({start: b, end: e, closed: e <= now0, reason: e <= now0 ? "auto" : null}); b = e; }
-      if (sd.manualSplit) {
-        const t = today - sd.manualSplit * D + 10 * H + 47 * 60;
-        const i = s.cycles.findIndex(c => c.start <= t && (c.end === null || t < c.end));
-        if (i >= 0) { const c = s.cycles[i]; s.cycles.splice(i, 1, {start: c.start, end: t, closed: true, reason: "manual"}, {...c, start: t}); }
-      }
-    }
-    for (const c of s.cycles) {
-      c.id = nextCycle++; c.quota_gb = s.quota_gb; c.billing = s.billing; c.rx = 0; c.tx = 0;
-      for (const [ts, [rx, tx]] of s.hourly) if (ts >= c.start && (c.end === null || ts < c.end)) { c.rx += rx; c.tx += tx; }
-    }
+    curCycle(s, now0);
     S.push(s);
   }
 
@@ -1334,6 +1323,25 @@ html .list:not(.compact) .res>div::before{display:none}
       s.cycles.push(n); c = n;
     }
     return c;
+  }
+  function manualReset(s, now) {
+    const c = curCycle(s, now);
+    if (now === c.start && !c.rx && !c.tx) return;
+    c.closed = true; c.reason = "manual"; c.end = now;
+    s.cycles.push({id: nextCycle++, start: now, end: nextB(s, now), closed: false, rx: 0, tx: 0, quota_gb: s.quota_gb, billing: s.billing});
+  }
+  // 历史数据和实时增量按时间顺序入账。跨整点或重置时按秒分配，余数留给最后一段。
+  function recordTraffic(s, start, end, rx, tx, resetAt = null) {
+    while (start < end) {
+      const c = curCycle(s, start), hour = start - start % H;
+      const stop = Math.min(end, hour + H, c.end ?? end, resetAt > start ? resetAt : end);
+      const part = n => stop === end ? n : Math.floor(n * (stop - start) / (end - start));
+      const down = part(rx), up = part(tx), cell = s.hourly.get(hour) || [0, 0];
+      s.hourly.set(hour, [cell[0] + down, cell[1] + up]);
+      c.rx += down; c.tx += up;
+      if (stop === resetAt) manualReset(s, stop);
+      rx -= down; tx -= up; start = stop;
+    }
   }
   // ---- 系统指标：按时间生成的平滑曲线（同一时刻结果固定），实时图和历史图都由它而来
   const hash = (t, k) => { const x = Math.sin(t * 12.9898 + k * 78.233) * 43758.5453; return x - Math.floor(x); };
@@ -1405,17 +1413,13 @@ html .list:not(.compact) .res>div::before{display:none}
     const now = nowS(), dt = now - lastTick;
     if (dt <= 0) return;
     lastTick = now;
-    const h = ld(now).h;
     for (const s of S) {
       if (s.offlineAgo || s.fresh) continue;
-      const base = s.avg * (s.boost ? s.boost[1] : 1) * GiB * W[h] / H;
       const mt = metricAt(s, now);
       s.rate_rx = mt.rx_rate; s.rate_tx = mt.tx_rate;
       updatePeaks(s, mt);
-      const rx = Math.round(s.rate_rx * Math.min(dt, 600)), tx = Math.round(s.rate_tx * Math.min(dt, 600));
-      const hb = now - now % H, cell = s.hourly.get(hb) || [0, 0];
-      s.hourly.set(hb, [cell[0] + rx, cell[1] + tx]);
-      const c = curCycle(s, now); c.rx += rx; c.tx += tx;
+      const seconds = Math.min(dt, 600);
+      recordTraffic(s, now - seconds, now, Math.round(s.rate_rx * seconds), Math.round(s.rate_tx * seconds));
       s.last_seen = now;
     }
   }
@@ -1696,8 +1700,7 @@ const keepLogin = on => { try { on ? localStorage.setItem(LS_KEY, String(Date.no
         billing: c.billing, closed: c.closed, closed_at: c.closed ? c.end : null, reason: c.reason || null})));
     }
     if (sub === "reset" && method === "POST") {
-      const c = curCycle(s, now); c.closed = true; c.reason = "manual"; c.end = now;
-      s.cycles.push({id: nextCycle++, start: now, end: nextB(s, now), closed: false, rx: 0, tx: 0, quota_gb: s.quota_gb, billing: s.billing});
+      manualReset(s, now);
       return R(200, {ok: true});
     }
     if (sub === "token" && method === "POST") {
@@ -1780,6 +1783,24 @@ function validReply(path, data, write) {
   if (!write) {
     if (path === "/api/meta") return interval(data.interval) && interval(data.idle_interval);
     if (path === "/api/servers" || path === "/api/groups") return Array.isArray(data);
+    const traffic = path.match(/^\/api\/servers\/\d+\/(daily|hourly)(?:\?|$)/);
+    if (traffic) {
+      const hourly = traffic[1] === "hourly";
+      if (!Array.isArray(data) || !data.length || (hourly ? data.length !== 24 : data.length > 400)) return false;
+      if (!hourly) {
+        const qs = new URLSearchParams(path.split("?")[1]);
+        if (qs.has("start") || qs.has("end")) {
+          if (data[0]?.date !== qs.get("start") || data[data.length-1]?.date !== qs.get("end")) return false;
+        } else if (data.length !== Math.max(1, Math.min(400, Number(qs.get("days") ?? 30)))) return false;
+      }
+      const bytes = n => Number.isInteger(n) && n >= 0;
+      return data.every((d, i) => {
+        if (!d || !bytes(d.rx) || !bytes(d.tx)) return false;
+        if (hourly) return d.hour === i;
+        return typeof d.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(d.date) &&
+          Number.isFinite(Date.parse(d.date)) && d.date === addDays(data[0].date, i);
+      });
+    }
     if (/^\/api\/servers\/\d+$/.test(path)) return id && token && data.cycle && data.today;
     return true;
   }
@@ -2905,8 +2926,8 @@ async function refresh(quiet) {
 }
 
 /* ---------- 图表 ---------- */
-function barChart(data, labelFn, onPick, {hover = false} = {}) {
-  const id = "c" + (++chartSeq);
+function barChart(data, labelFn, onPick, {hover = false, onPreview} = {}) {
+  const id = "c" + (++chartSeq), seq = detailSeq;
   const W = 600, H = 220, padL = 4, padB = 28, n = data.length;
   const peak = Math.max(0, ...data.map(d => d.rx + d.tx)), max = peak || 1;
   const bw = (W - padL) / n, gap = Math.min(4, bw * 0.25);
@@ -2919,12 +2940,17 @@ function barChart(data, labelFn, onPick, {hover = false} = {}) {
     bars += `<rect class="bar" x="${x}" y="${yb - hr}" width="${w}" height="${hr}" fill="var(--rx)"/>`;
     bars += `<rect class="bar" x="${x}" y="${yb - hr - ht}" width="${w}" height="${ht}" rx="${ht > r * 2 ? r : 0}" fill="var(--tx)"/>`;
     hits += `<rect class="hit" data-i="${i}" x="${padL + i * bw}" y="0" width="${bw}" height="${H - padB}"/>`;
-    if (i % step === 0) labels += `<text x="${x + w / 2}" y="${H - 6}" font-size="17" text-anchor="middle" fill="var(--muted)">${labelFn(d)}</text>`;
+    if (i % step === 0) {
+      const label = labelFn(d), center = x + w / 2;
+      const alignLeft = i === 0 && center < label.length * 6;
+      labels += `<text x="${alignLeft ? padL : center}" y="${H - 6}" font-size="17" text-anchor="${alignLeft ? "start" : "middle"}" fill="var(--muted)">${esc(label)}</text>`;
+    }
   });
   setTimeout(() => {
     let selected;
     document.querySelectorAll(`#${id} rect.hit`).forEach(r => {
       r.onclick = () => {
+        if (seq !== detailSeq) return;
         if (!hover) {
           if (selected) delete selected.dataset.selected;
           selected = r;
@@ -2932,7 +2958,11 @@ function barChart(data, labelFn, onPick, {hover = false} = {}) {
         }
         onPick(data[+r.dataset.i]);
       };
-      if (hover) r.onmouseenter = r.onclick;
+      if (onPreview) {
+        // 预览只改读数，移开时恢复最后点击的日期，不触发小时查询。
+        r.onmouseenter = () => { if (seq === detailSeq) onPreview(data[+r.dataset.i]); };
+        r.onmouseleave = () => { if (seq === detailSeq) onPreview(selected && data[+selected.dataset.i]); };
+      } else if (hover) r.onmouseenter = r.onclick;
     });
   });
   return `<div class="well chart-well"><svg id="${id}" class="chart" viewBox="0 0 ${W} ${H}" role="img">${hits}${bars}${labels}
@@ -3282,7 +3312,11 @@ async function tabDaily() {
       })}
     </div>
     <div class="card" id="hourlyCard" style="margin-top:18px;display:none"></div>`;
-  $("#tabBody").querySelectorAll(".chart-head .seg button").forEach(b => b.onclick = () => { RANGE = +b.dataset.n; tabDaily(); });
+  $("#tabBody").querySelectorAll(".chart-head .seg button").forEach(b => b.onclick = () => {
+    if (seq !== detailSeq) return;
+    RANGE = +b.dataset.n;
+    tabDaily();
+  });
 }
 
 let hourlySeq = 0;
@@ -3292,16 +3326,25 @@ function resetHourly(cardId) {
   if (card) card.style.display = "none";
 }
 async function loadHourly(day, cardId = "hourlyCard") {
-  resetHourly(cardId);
-  const seq = detailSeq, request = hourlySeq;
+  const card = $("#" + cardId); if (!card) return;
+  const seq = detailSeq, request = ++hourlySeq;
   const current = () => seq === detailSeq && request === hourlySeq;
+  const title = `<h3>${esc(day)} 每小时</h3>`;
+  // 切换日期时保持小时图高度，避免滚动到底的面板跳回上方。
+  const placeholder = content => `${title}<div class="readout"></div>
+    <div class="well chart-well"><div class="hourly-placeholder" role="status">${content}</div></div>`;
+  card.style.display = "block";
+  card.innerHTML = placeholder("加载中…");
   let data;
   try { data = await api(`/api/servers/${CUR}/hourly?date=${day}`); }
-  catch (e) { if (current()) toast(e.message); return; }
+  catch (e) {
+    if (!current()) return;
+    card.innerHTML = placeholder(`<div>${esc(e.message)} <button class="btn" id="${cardId}Retry">重试</button></div>`);
+    $("#" + cardId + "Retry").onclick = () => { if (current()) loadHourly(day, cardId); };
+    return;
+  }
   if (!current()) return;
-  const card = $("#" + cardId); if (!card) return;
-  card.style.display = "block";
-  card.innerHTML = `<h3>${day} 每小时</h3>
+  card.innerHTML = `${title}
     <div class="readout num" id="${cardId}R">悬停或点击柱状图查看该小时</div>
     ${barChart(data, d => pad(d.hour), d => {
       $("#" + cardId + "R").textContent = `${pad(d.hour)}:00　↓ ${fb(d.rx)}　↑ ${fb(d.tx)}`;
@@ -3324,6 +3367,7 @@ function bindRangePicker(presets, initial, result, path, render) {
   const seq = detailSeq;
   let latest = 0;
   const onQuery = async selection => {
+    if (seq !== detailSeq) return;
     const request = ++latest;
     const current = () => seq === detailSeq && request === latest;
     $("#rErr").textContent = "";
@@ -3396,17 +3440,21 @@ async function tabRange(s) {
     const billing = c?.billing ?? s.billing;
     const used = c?.used ?? (billing === "out" ? tx : billing === "in" ? rx : billing === "max" ? Math.max(rx, tx) : rx + tx);
     const title = c ? `${c.closed ? "上个周期" : "本周期"} · ${fd(c.start, true)} 至 ${c.closed ? fd(c.end, true) : "当前"}` : rangeLabel(r);
+    const hint = "悬停查看每日流量，点击查看每小时流量";
+    const showDay = d => {
+      $("#rReadout").textContent = d ? `${d.date}　↓ ${fb(d.rx)}　↑ ${fb(d.tx)}　合计 ${fb(d.rx + d.tx)}` : hint;
+    };
     $("#rangeResult").innerHTML = `
       <div class="card" style="margin-top:18px">
         <h3 class="num">${title}</h3>
         ${statWells([["下行", fb(rx), "rx"], ["上行", fb(tx), "tx"], ["合计", fb(rx + tx)], [`${c ? "计费用量" : "预估计费"}（${BILLING[billing]}）`, fb(used)]])}
         ${c ? `<p class="hint">下图按自然日统计 · ${rangeLabel(r)}。同一天内重置时，图中含相邻周期的流量。</p>` : ""}
         ${r.clipped ? '<p class="hint">图表仅显示最近 400 天内的明细，账单包含完整周期。</p>' : ""}
-        <div class="readout num" id="rReadout">点击日期柱查看当天每小时流量</div>
+        <div class="readout num" id="rReadout">${hint}</div>
         ${barChart(data, d => d.date.slice(5), d => {
-          $("#rReadout").textContent = `${d.date}　↓ ${fb(d.rx)}　↑ ${fb(d.tx)}　合计 ${fb(d.rx + d.tx)}`;
+          showDay(d);
           loadHourly(d.date, "rHourly");
-        })}
+        }, {onPreview:showDay})}
       </div>`;
   });
 }

@@ -412,7 +412,10 @@ svg.line{width:100%;height:auto;display:block;touch-action:pan-y}
 .stats strong{font-size:18px;font-weight:650}
 .chart-head{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px;flex-wrap:wrap}
 .readout{font-size:13px;color:var(--muted);min-height:20px;margin:6px 0}
+/* 窄屏的完整上下行读数可能换行，预留两行避免鼠标进入后柱子跳出指针范围。 */
+@media(max-width:460px){#readout,#rReadout{min-height:3.1em}}
 .chart-well{padding:10px 8px 4px}
+.hourly-placeholder{aspect-ratio:600/220;display:grid;place-items:center;overflow-wrap:anywhere}
 svg.chart{width:100%;height:auto;display:block}
 svg.chart rect.hit{fill:transparent;cursor:pointer}
 svg.chart rect.hit:hover{fill:color-mix(in srgb,var(--muted) 18%,transparent)}
@@ -1253,6 +1256,24 @@ function validReply(path, data, write) {
   if (!write) {
     if (path === "/api/meta") return interval(data.interval) && interval(data.idle_interval);
     if (path === "/api/servers" || path === "/api/groups") return Array.isArray(data);
+    const traffic = path.match(/^\/api\/servers\/\d+\/(daily|hourly)(?:\?|$)/);
+    if (traffic) {
+      const hourly = traffic[1] === "hourly";
+      if (!Array.isArray(data) || !data.length || (hourly ? data.length !== 24 : data.length > 400)) return false;
+      if (!hourly) {
+        const qs = new URLSearchParams(path.split("?")[1]);
+        if (qs.has("start") || qs.has("end")) {
+          if (data[0]?.date !== qs.get("start") || data[data.length-1]?.date !== qs.get("end")) return false;
+        } else if (data.length !== Math.max(1, Math.min(400, Number(qs.get("days") ?? 30)))) return false;
+      }
+      const bytes = n => Number.isInteger(n) && n >= 0;
+      return data.every((d, i) => {
+        if (!d || !bytes(d.rx) || !bytes(d.tx)) return false;
+        if (hourly) return d.hour === i;
+        return typeof d.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(d.date) &&
+          Number.isFinite(Date.parse(d.date)) && d.date === addDays(data[0].date, i);
+      });
+    }
     if (/^\/api\/servers\/\d+$/.test(path)) return id && token && data.cycle && data.today;
     return true;
   }
@@ -2377,8 +2398,8 @@ async function refresh(quiet) {
 }
 
 /* ---------- 图表 ---------- */
-function barChart(data, labelFn, onPick, {hover = false} = {}) {
-  const id = "c" + (++chartSeq);
+function barChart(data, labelFn, onPick, {hover = false, onPreview} = {}) {
+  const id = "c" + (++chartSeq), seq = detailSeq;
   const W = 600, H = 220, padL = 4, padB = 28, n = data.length;
   const peak = Math.max(0, ...data.map(d => d.rx + d.tx)), max = peak || 1;
   const bw = (W - padL) / n, gap = Math.min(4, bw * 0.25);
@@ -2391,12 +2412,17 @@ function barChart(data, labelFn, onPick, {hover = false} = {}) {
     bars += `<rect class="bar" x="${x}" y="${yb - hr}" width="${w}" height="${hr}" fill="var(--rx)"/>`;
     bars += `<rect class="bar" x="${x}" y="${yb - hr - ht}" width="${w}" height="${ht}" rx="${ht > r * 2 ? r : 0}" fill="var(--tx)"/>`;
     hits += `<rect class="hit" data-i="${i}" x="${padL + i * bw}" y="0" width="${bw}" height="${H - padB}"/>`;
-    if (i % step === 0) labels += `<text x="${x + w / 2}" y="${H - 6}" font-size="17" text-anchor="middle" fill="var(--muted)">${labelFn(d)}</text>`;
+    if (i % step === 0) {
+      const label = labelFn(d), center = x + w / 2;
+      const alignLeft = i === 0 && center < label.length * 6;
+      labels += `<text x="${alignLeft ? padL : center}" y="${H - 6}" font-size="17" text-anchor="${alignLeft ? "start" : "middle"}" fill="var(--muted)">${esc(label)}</text>`;
+    }
   });
   setTimeout(() => {
     let selected;
     document.querySelectorAll(`#${id} rect.hit`).forEach(r => {
       r.onclick = () => {
+        if (seq !== detailSeq) return;
         if (!hover) {
           if (selected) delete selected.dataset.selected;
           selected = r;
@@ -2404,7 +2430,11 @@ function barChart(data, labelFn, onPick, {hover = false} = {}) {
         }
         onPick(data[+r.dataset.i]);
       };
-      if (hover) r.onmouseenter = r.onclick;
+      if (onPreview) {
+        // 预览只改读数，移开时恢复最后点击的日期，不触发小时查询。
+        r.onmouseenter = () => { if (seq === detailSeq) onPreview(data[+r.dataset.i]); };
+        r.onmouseleave = () => { if (seq === detailSeq) onPreview(selected && data[+selected.dataset.i]); };
+      } else if (hover) r.onmouseenter = r.onclick;
     });
   });
   return `<div class="well chart-well"><svg id="${id}" class="chart" viewBox="0 0 ${W} ${H}" role="img">${hits}${bars}${labels}
@@ -2754,7 +2784,11 @@ async function tabDaily() {
       })}
     </div>
     <div class="card" id="hourlyCard" style="margin-top:18px;display:none"></div>`;
-  $("#tabBody").querySelectorAll(".chart-head .seg button").forEach(b => b.onclick = () => { RANGE = +b.dataset.n; tabDaily(); });
+  $("#tabBody").querySelectorAll(".chart-head .seg button").forEach(b => b.onclick = () => {
+    if (seq !== detailSeq) return;
+    RANGE = +b.dataset.n;
+    tabDaily();
+  });
 }
 
 let hourlySeq = 0;
@@ -2764,16 +2798,25 @@ function resetHourly(cardId) {
   if (card) card.style.display = "none";
 }
 async function loadHourly(day, cardId = "hourlyCard") {
-  resetHourly(cardId);
-  const seq = detailSeq, request = hourlySeq;
+  const card = $("#" + cardId); if (!card) return;
+  const seq = detailSeq, request = ++hourlySeq;
   const current = () => seq === detailSeq && request === hourlySeq;
+  const title = `<h3>${esc(day)} 每小时</h3>`;
+  // 切换日期时保持小时图高度，避免滚动到底的面板跳回上方。
+  const placeholder = content => `${title}<div class="readout"></div>
+    <div class="well chart-well"><div class="hourly-placeholder" role="status">${content}</div></div>`;
+  card.style.display = "block";
+  card.innerHTML = placeholder("加载中…");
   let data;
   try { data = await api(`/api/servers/${CUR}/hourly?date=${day}`); }
-  catch (e) { if (current()) toast(e.message); return; }
+  catch (e) {
+    if (!current()) return;
+    card.innerHTML = placeholder(`<div>${esc(e.message)} <button class="btn" id="${cardId}Retry">重试</button></div>`);
+    $("#" + cardId + "Retry").onclick = () => { if (current()) loadHourly(day, cardId); };
+    return;
+  }
   if (!current()) return;
-  const card = $("#" + cardId); if (!card) return;
-  card.style.display = "block";
-  card.innerHTML = `<h3>${day} 每小时</h3>
+  card.innerHTML = `${title}
     <div class="readout num" id="${cardId}R">悬停或点击柱状图查看该小时</div>
     ${barChart(data, d => pad(d.hour), d => {
       $("#" + cardId + "R").textContent = `${pad(d.hour)}:00　↓ ${fb(d.rx)}　↑ ${fb(d.tx)}`;
@@ -2796,6 +2839,7 @@ function bindRangePicker(presets, initial, result, path, render) {
   const seq = detailSeq;
   let latest = 0;
   const onQuery = async selection => {
+    if (seq !== detailSeq) return;
     const request = ++latest;
     const current = () => seq === detailSeq && request === latest;
     $("#rErr").textContent = "";
@@ -2868,17 +2912,21 @@ async function tabRange(s) {
     const billing = c?.billing ?? s.billing;
     const used = c?.used ?? (billing === "out" ? tx : billing === "in" ? rx : billing === "max" ? Math.max(rx, tx) : rx + tx);
     const title = c ? `${c.closed ? "上个周期" : "本周期"} · ${fd(c.start, true)} 至 ${c.closed ? fd(c.end, true) : "当前"}` : rangeLabel(r);
+    const hint = "悬停查看每日流量，点击查看每小时流量";
+    const showDay = d => {
+      $("#rReadout").textContent = d ? `${d.date}　↓ ${fb(d.rx)}　↑ ${fb(d.tx)}　合计 ${fb(d.rx + d.tx)}` : hint;
+    };
     $("#rangeResult").innerHTML = `
       <div class="card" style="margin-top:18px">
         <h3 class="num">${title}</h3>
         ${statWells([["下行", fb(rx), "rx"], ["上行", fb(tx), "tx"], ["合计", fb(rx + tx)], [`${c ? "计费用量" : "预估计费"}（${BILLING[billing]}）`, fb(used)]])}
         ${c ? `<p class="hint">下图按自然日统计 · ${rangeLabel(r)}。同一天内重置时，图中含相邻周期的流量。</p>` : ""}
         ${r.clipped ? '<p class="hint">图表仅显示最近 400 天内的明细，账单包含完整周期。</p>' : ""}
-        <div class="readout num" id="rReadout">点击日期柱查看当天每小时流量</div>
+        <div class="readout num" id="rReadout">${hint}</div>
         ${barChart(data, d => d.date.slice(5), d => {
-          $("#rReadout").textContent = `${d.date}　↓ ${fb(d.rx)}　↑ ${fb(d.tx)}　合计 ${fb(d.rx + d.tx)}`;
+          showDay(d);
           loadHourly(d.date, "rHourly");
-        })}
+        }, {onPreview:showDay})}
       </div>`;
   });
 }

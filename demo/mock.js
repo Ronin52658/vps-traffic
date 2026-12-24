@@ -52,6 +52,8 @@
     s.expires_on = days == null ? "" : iso(today + days * D);
     if (sd.offlineAgo) s.last_seen = now0 - sd.offlineAgo;
     const stopAt = s.last_seen;
+    const resetAt = sd.manualAgo ? today - sd.manualAgo * D + 14 * H + 23 * 60 :
+                    sd.manualSplit ? today - sd.manualSplit * D + 10 * H + 47 * 60 : null;
     // 每小时明细
     for (let k = DAYS - 1; k >= 0; k--) {
       const ds = today - k * D;
@@ -64,26 +66,10 @@
         const frac = ts + H > stopAt ? (stopAt - ts) / H : 1;
         const v = daily * GiB * W[h] * (0.65 + 0.7 * rnd()) * frac;
         const rx = Math.round(v * s.rxShare);
-        s.hourly.set(ts, [rx, Math.round(v) - rx]);
+        recordTraffic(s, ts, Math.min(ts + H, stopAt), rx, Math.round(v) - rx, resetAt);
       }
     }
-    // 周期
-    if (s.reset_type === "manual") {
-      const t = today - sd.manualAgo * D + 14 * H + 23 * 60;
-      s.cycles.push({start: first, end: t, closed: true, reason: "manual"}, {start: t, end: null, closed: false});
-    } else {
-      let b = nextB(s, first);
-      while (b <= now0) { const e = nextB(s, b); s.cycles.push({start: b, end: e, closed: e <= now0, reason: e <= now0 ? "auto" : null}); b = e; }
-      if (sd.manualSplit) {
-        const t = today - sd.manualSplit * D + 10 * H + 47 * 60;
-        const i = s.cycles.findIndex(c => c.start <= t && (c.end === null || t < c.end));
-        if (i >= 0) { const c = s.cycles[i]; s.cycles.splice(i, 1, {start: c.start, end: t, closed: true, reason: "manual"}, {...c, start: t}); }
-      }
-    }
-    for (const c of s.cycles) {
-      c.id = nextCycle++; c.quota_gb = s.quota_gb; c.billing = s.billing; c.rx = 0; c.tx = 0;
-      for (const [ts, [rx, tx]] of s.hourly) if (ts >= c.start && (c.end === null || ts < c.end)) { c.rx += rx; c.tx += tx; }
-    }
+    curCycle(s, now0);
     S.push(s);
   }
 
@@ -98,6 +84,25 @@
       s.cycles.push(n); c = n;
     }
     return c;
+  }
+  function manualReset(s, now) {
+    const c = curCycle(s, now);
+    if (now === c.start && !c.rx && !c.tx) return;
+    c.closed = true; c.reason = "manual"; c.end = now;
+    s.cycles.push({id: nextCycle++, start: now, end: nextB(s, now), closed: false, rx: 0, tx: 0, quota_gb: s.quota_gb, billing: s.billing});
+  }
+  // 历史数据和实时增量按时间顺序入账。跨整点或重置时按秒分配，余数留给最后一段。
+  function recordTraffic(s, start, end, rx, tx, resetAt = null) {
+    while (start < end) {
+      const c = curCycle(s, start), hour = start - start % H;
+      const stop = Math.min(end, hour + H, c.end ?? end, resetAt > start ? resetAt : end);
+      const part = n => stop === end ? n : Math.floor(n * (stop - start) / (end - start));
+      const down = part(rx), up = part(tx), cell = s.hourly.get(hour) || [0, 0];
+      s.hourly.set(hour, [cell[0] + down, cell[1] + up]);
+      c.rx += down; c.tx += up;
+      if (stop === resetAt) manualReset(s, stop);
+      rx -= down; tx -= up; start = stop;
+    }
   }
   // ---- 系统指标：按时间生成的平滑曲线（同一时刻结果固定），实时图和历史图都由它而来
   const hash = (t, k) => { const x = Math.sin(t * 12.9898 + k * 78.233) * 43758.5453; return x - Math.floor(x); };
@@ -169,17 +174,13 @@
     const now = nowS(), dt = now - lastTick;
     if (dt <= 0) return;
     lastTick = now;
-    const h = ld(now).h;
     for (const s of S) {
       if (s.offlineAgo || s.fresh) continue;
-      const base = s.avg * (s.boost ? s.boost[1] : 1) * GiB * W[h] / H;
       const mt = metricAt(s, now);
       s.rate_rx = mt.rx_rate; s.rate_tx = mt.tx_rate;
       updatePeaks(s, mt);
-      const rx = Math.round(s.rate_rx * Math.min(dt, 600)), tx = Math.round(s.rate_tx * Math.min(dt, 600));
-      const hb = now - now % H, cell = s.hourly.get(hb) || [0, 0];
-      s.hourly.set(hb, [cell[0] + rx, cell[1] + tx]);
-      const c = curCycle(s, now); c.rx += rx; c.tx += tx;
+      const seconds = Math.min(dt, 600);
+      recordTraffic(s, now - seconds, now, Math.round(s.rate_rx * seconds), Math.round(s.rate_tx * seconds));
       s.last_seen = now;
     }
   }
@@ -460,8 +461,7 @@ const keepLogin = on => { try { on ? localStorage.setItem(LS_KEY, String(Date.no
         billing: c.billing, closed: c.closed, closed_at: c.closed ? c.end : null, reason: c.reason || null})));
     }
     if (sub === "reset" && method === "POST") {
-      const c = curCycle(s, now); c.closed = true; c.reason = "manual"; c.end = now;
-      s.cycles.push({id: nextCycle++, start: now, end: nextB(s, now), closed: false, rx: 0, tx: 0, quota_gb: s.quota_gb, billing: s.billing});
+      manualReset(s, now);
       return R(200, {ok: true});
     }
     if (sub === "token" && method === "POST") {

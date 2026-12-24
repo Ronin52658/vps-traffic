@@ -1006,7 +1006,7 @@ def check_alert(conn, srv, cyc, after_commit):
 
 # ---------------------------------------------------------------- 业务逻辑
 
-# 每台服务器上次上报的精确时间（内存），用来算实时网速
+# 新版 Agent 的最近有效采样结束时间，旧版用精确接收时间计算两次上报间隔。
 LAST_REPORT = {}
 # 每台服务器最近的原始采样（内存），给“实时”图表用
 RECENT = collections.defaultdict(lambda: collections.deque(maxlen=240))
@@ -1204,9 +1204,9 @@ def note_ip(conn, srv, ip, now, after_commit):
 
 
 def report_samples(conn, sid, body, now, rx, tx):
-    """返回待入账样本、方向峰值、测速数据和处理本批之前的上报游标。"""
+    """返回待入账样本、方向峰值、历史与实时测速数据、处理本批之前的上报游标。"""
     if "samples" not in body:
-        return [(now, now, rx, tx)], (None, None), (rx, tx, 0), None
+        return [(now, now, rx, tx)], (None, None), (rx, tx, 0), None, None
     stream, rows = body.get("stream"), body["samples"]
     if not isinstance(stream, str) or not re.fullmatch(r"[a-f0-9]{32}", stream):
         raise ValueError("invalid stream")
@@ -1221,6 +1221,9 @@ def report_samples(conn, sid, body, now, rx, tx):
     result = []
     peak_rx = peak_tx = None
     measured_rx = measured_tx = total_cs = 0
+    live_rx = live_tx = live_cs = live_end = 0
+    # 本次上报会下发当前间隔，上一轮的休眠保护到此结束。与提交后列表的时限一致。
+    live_since = now - offline_after()
     previous = 0
     total_rx = total_tx = 0
     oldest = local_midnight(hourly_window(now)[0])
@@ -1250,7 +1253,13 @@ def report_samples(conn, sid, body, now, rx, tx):
             total_cs += cs
             peak_rx = max(peak_rx or 0, down * 100 / cs)
             peak_tx = max(peak_tx or 0, up * 100 / cs)
-        # 只有按小时、周期分摊时才限制截止时间。
+            # 积压样本仍用于历史平均和峰值。只有最近采集的部分能代表实时带宽。
+            if end >= live_since:
+                live_rx += down
+                live_tx += up
+                live_cs += cs
+                live_end = max(live_end, min(end, now))
+        # 分摊时也不把样本记入未来的小时、周期。
         end = min(end, now)
         # 长期停机时没有中间采样，无法可靠拆分，按采样结束时刻入账。
         if not 0 < duration <= 3600 or start > end:
@@ -1261,7 +1270,9 @@ def report_samples(conn, sid, body, now, rx, tx):
     if result:
         conn.execute("""INSERT INTO report_cursor(server_id,stream,seq) VALUES(?,?,?)
                         ON CONFLICT(server_id,stream) DO UPDATE SET seq=excluded.seq""", (sid, stream, previous))
-    return result, (peak_rx, peak_tx), (measured_rx, measured_tx, total_cs / 100), cursor
+    history = measured_rx, measured_tx, total_cs / 100
+    live = live_rx, live_tx, live_cs / 100, live_end
+    return result, (peak_rx, peak_tx), history, live, cursor
 
 
 def offset_change(lo, hi):
@@ -1345,7 +1356,7 @@ def handle_report(token, body, ip=""):
             note_ip(conn, srv, ip, now, after_commit)
             return 200, {"ok": True}
         try:
-            samples, (peak_rx, peak_tx), measured, cursor = report_samples(conn, srv["id"], body, now, rx, tx)
+            samples, (peak_rx, peak_tx), measured, live, cursor = report_samples(conn, srv["id"], body, now, rx, tx)
         except ValueError as e:
             return 400, {"error": str(e)}
         interval = current_interval()
@@ -1379,19 +1390,22 @@ def handle_report(token, body, ip=""):
             return 200, {"ok": True, "interval": interval, "probes": probes_for(conn, srv["id"])}
         rx, tx, elapsed = measured
         t = time.time()
-        gap = t - LAST_REPORT.get(srv["id"], srv["last_seen"])
-        if "samples" not in body:
+        if live is None:
+            # 切回旧协议时，上一笔补报的采集时间可能早于实际接收时间。
+            gap = t - max(LAST_REPORT.get(srv["id"], 0), srv["last_seen"])
             elapsed = gap if 0.5 <= gap <= 3600 else 0
             if not elapsed:
                 rx = tx = 0  # 旧 Agent 首报的流量已入账，不能混入下一次的速率。
-        rr, rt = (rx / elapsed, tx / elapsed) if elapsed else (0, 0)
-        if "samples" not in body and elapsed:
-            peak_rx, peak_tx = rr, rt
+            else:
+                peak_rx, peak_tx = rx / elapsed, tx / elapsed
+            live = rx, tx, elapsed, t
+        live_rx, live_tx, live_elapsed, measured_at = live
+        rr, rt = (live_rx / live_elapsed, live_tx / live_elapsed) if live_elapsed else (0, 0)
         ver = str(body.get("agent", ""))
         ver = ver if re.fullmatch(r"[0-9a-f]{12}", ver) else ""     # 旧版 Agent 不带版本号
         conn.execute("""UPDATE servers SET last_seen=?, rate_rx=?, rate_tx=?, iface=?, hostname=?, public_ip=?, agent_ver=?,
                           last_interval=?, rate_valid=?, peak_rx=?, peak_tx=? WHERE id=?""",
-                     (now, rr, rt, iface, host, ip[:64], ver, interval, int(elapsed > 0),
+                     (now, rr, rt, iface, host, ip[:64], ver, interval, int(live_elapsed > 0),
                       srv["peak_rx"] if peak_rx is None else max(peak_rx, srv["peak_rx"] or 0),
                       srv["peak_tx"] if peak_tx is None else max(peak_tx, srv["peak_tx"] or 0), srv["id"]))
         if ip:
@@ -1415,9 +1429,9 @@ def handle_report(token, body, ip=""):
                      "mem_used": sysd["mem_used"], "mem_total": sysd["mem_total"],
                      "swap_used": sysd["swap_used"], "swap_total": sysd["swap_total"],
                      "disk_used": sysd["disk_used"], "disk_total": sysd["disk_total"],
-                     "rx_rate": rr if elapsed else None, "tx_rate": rt if elapsed else None,
+                     "rx_rate": rr if live_elapsed else None, "tx_rate": rt if live_elapsed else None,
                      "tcp": sysd["tcp"], "udp": sysd["udp"], "procs": sysd["procs"]}
-        after_commit.append(partial(publish_sample, srv["id"], t, point))
+        after_commit.append(partial(publish_sample, srv["id"], measured_at, point))
         # 同批可能跨周期，按最终用量逐周期检查，通知仍在事务提交后发送。
         for cycle_id in sorted(touched):
             cyc = conn.execute("SELECT * FROM cycles WHERE id=?", (cycle_id,)).fetchone()

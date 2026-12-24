@@ -107,6 +107,56 @@ class UsageTests(unittest.TestCase):
             self.assertEqual(self.summary(at)["rate_rx"], 100)
         self.assertEqual(self.summary(at)["peak_rx"], 100)
 
+    def test_late_samples_only_affect_bills_peaks_and_history(self):
+        """断网一小时后开始清空队列，旧测速不能覆盖实时读数。"""
+        vt.set_notify(after=180)
+        vt.set_intervals(3, 3)
+        now = T + 3600
+        first = [[1,T,T+3,3000,600]]
+        self.report(now,3000,tx=600,stream="b"*32,samples=first,sys={"cpu":25})
+        s = self.summary(now)
+        self.assertTrue(s["online"])
+        self.assertEqual((s["rate_rx"],s["rate_tx"]), (None,None))
+        self.assertEqual((s["peak_rx"],s["peak_tx"]), (1000,200))
+        with vt.txn() as db:
+            point = vt.metrics_series(db,1,"live",now)[-1]
+            self.assertEqual((point["cpu"],point["rx_rate"],point["tx_rate"]), (25,None,None))
+        # 重送第一条和另外两条新序号。仅最后一条是近期测速。
+        mixed = first + [[2,T+3,T+6,3000,600],[3,now,now+3,300,60]]
+        for t in (now+3,now+4):
+            self.report(t,6300,tx=1260,stream="b"*32,samples=mixed,sys={"cpu":30})
+        s = self.summary(now+4)
+        self.assertEqual((s["rate_rx"],s["rate_tx"]), (100,20))
+        self.assertEqual(s["total"], {"rx":6300,"tx":1260})
+        with vt.txn() as db:
+            live = vt.metrics_series(db,1,"live",now+4)
+            self.assertEqual(len(live),2)
+            self.assertEqual((live[-1]["rx_rate"],live[-1]["tx_rate"]), (100,20))
+            history = vt.metrics_series(db,1,"1h",now+4)[-1]
+            self.assertEqual((history["rx_rate"],history["tx_rate"]), (700,140))
+            hours = vt.hourly_stats(db,1,"2026-12-01",now+4)
+            self.assertEqual([(p["rx"],p["tx"]) for p in hours[:2]], [(6000,1200),(300,60)])
+
+    def test_late_rate_expires_from_sample_end(self):
+        vt.set_notify(after=180)
+        vt.set_intervals(3, 3)
+        self.batch(T+179, (1,T-3,T,30,0))
+        self.assertEqual(self.summary(T+180)["rate_rx"],10)
+        self.assertTrue(self.summary(T+181)["online"])
+        self.assertIsNone(self.summary(T+181)["rate_rx"])
+
+    def test_live_rate_uses_current_window_after_interval_change(self):
+        vt.set_notify(after=180)
+        vt.set_intervals(3,300)
+        self.assertEqual(self.report(T)["interval"],300)
+        vt.set_intervals(3,3)
+        self.assertTrue(self.summary(T+599)["online"])
+        self.report(T+600,3300,stream="b"*32,samples=[
+            [1,T+297,T+300,3000,0],[2,T+597,T+600,300,0]],sys={"cpu":3})
+        view = self.summary(T+600)
+        self.assertEqual((view["rate_rx"],view["peak_rx"]),(100,1000))
+        self.assertEqual(vt.RECENT[1][-1]["rx_rate"],100)
+
     def test_duplicate_heartbeat_does_not_extend_rate(self):
         full = [[i,T+3*i-3,T+3*i,37_500_000,0] for i in range(1,129)]
         at = T + 384

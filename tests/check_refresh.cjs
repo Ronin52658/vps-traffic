@@ -17,6 +17,7 @@ function setup() {
     return nodes.get(id);
   };
   const ctx = vm.createContext({
+    URLSearchParams,
     document:{querySelector:get,querySelectorAll:()=>[],body:get("body")},
     fakeApi:(path,options)=>new Promise((resolve,reject)=>queue.push({path,options,resolve,reject})),
     setTimeout(){},clearTimeout(){},clearInterval(){},
@@ -226,6 +227,45 @@ test("零流量日和小时的峰值是零，绘图分母不会生成无效坐�
   }
 });
 
+test("长区间首个日期靠左对齐，避免首位月份被裁掉",()=>{
+  const {run} = setup();
+  for (const n of [30,90,400]) {
+    const chart = run(`barChart(Array(${n}).fill({rx:1,tx:0}),()=>"11-26",()=>{})`);
+    assert.match(chart,/<text x="4" [^>]*text-anchor="start"[^>]*>11-26</);
+  }
+});
+
+test("每日和每小时接口拒绝空图或异常样本，接受零流量和大整数",async()=>{
+  const {run,ctx} = setup();
+  const daily = Array.from({length:7},(_,i)=>({date:"2026-12-0"+(i+1),rx:0,tx:2**63}));
+  const hourly = Array.from({length:24},(_,hour)=>({hour,rx:0,tx:2**63}));
+  for (const [path,rows,bad] of [
+    ["/api/servers/1/daily?days=7",daily,{date:"bad"}],
+    ["/api/servers/1/daily?start=2026-12-01&end=2026-12-07",daily,{date:null}],
+    ["/api/servers/1/hourly?date=2026-12-01",hourly,{hour:24}]
+  ]) {
+    ctx.path=path;
+    const reply = data=>{
+      ctx.response={ok:true,status:200,json:async()=>data};
+      return run("readReply(response,path,false)");
+    };
+    assert.equal(await reply(rows),rows);
+    const duplicate = [rows[0],...rows.slice(0,-1)];
+    for (const invalid of [{},[],[null],duplicate]) {
+      await assert.rejects(reply(invalid),/数据格式异常/,path);
+    }
+    await assert.rejects(reply(rows.slice(0,-1)),/数据格式异常/);
+    if (path.includes("start=")) {
+      const shifted=rows.map(r=>({...r,date:r.date.replace("12-","11-")}));
+      await assert.rejects(reply(shifted),/数据格式异常/);
+    }
+    for (const patch of [bad,{tx:-1},{rx:"1"},{rx:undefined}]) {
+      const invalid=rows.map((row,i)=>i===1?{...row,...patch}:row);
+      await assert.rejects(reply(invalid),/数据格式异常/,path);
+    }
+  }
+});
+
 test("面板时区的夏令时回拨日有 25 小时，卡片与详情仍显示次日重置",()=>{
   const {run} = setup();
   run('META.tz="America/New_York"; Date.now=()=>Date.parse("2026-11-01T00:00:00-04:00");'+
@@ -236,7 +276,7 @@ test("面板时区的夏令时回拨日有 25 小时，卡片与详情仍显示�
   assert.equal(run("cycleInfo(dstNode).daysLeft"),0);
 });
 
-for (const daily of [true,false]) test((daily?"每日":"区间")+"只在点击日期柱时加载小时图，悬停不切换日期",async()=>{
+for (const daily of [true,false]) test((daily?"每日":"区间")+"只在点击时加载小时图，仅区间页悬停预览当天流量",async()=>{
   const {run,ctx,queue,get} = setup();
   const bars = [0,1].map(i=>({dataset:{i:String(i)}}));
   ctx.document.querySelectorAll = sel=>sel.endsWith(" rect.hit") ? bars : [];
@@ -247,22 +287,101 @@ for (const daily of [true,false]) test((daily?"每日":"区间")+"只在点击�
     queue.shift().resolve([]);
     await nextTurn();
   }
-  queue.shift().resolve(["2026-12-08","2026-12-09"].map(date=>({date,rx:4,tx:5})));
+  queue.shift().resolve([{date:"2026-12-08",rx:4,tx:5},{date:"2026-12-09",rx:0,tx:0}]);
   await pending;
   await nextTurn();
+  const readout = get(daily?"#readout":"#rReadout");
   bars[0].onmouseenter?.();
   assert.equal(queue.length,0);
+  assert.equal(bars[0].dataset.selected,undefined);
+  if (daily) assert.equal(readout.textContent,undefined);
+  else {
+    assert.match(readout.textContent,/2026-12-08.*↓ 4 B.*↑ 5 B.*合计 9 B/);
+    bars[0].onmouseleave();
+    assert.match(readout.textContent,/点击/);
+  }
   bars[0].onclick();
+  assert.match(readout.textContent,/2026-12-08.*合计 9 B/);
   assert.equal(queue.length,1);
   assert.equal(queue[0].path,"/api/servers/1/hourly?date=2026-12-08");
   bars[1].onmouseenter?.();
   assert.equal(queue.length,1);
-  assert.match(get(daily?"#readout":"#rReadout").textContent,/2026-12-08/);
+  if (!daily) {
+    assert.match(readout.textContent,/2026-12-09.*↓ 0 B.*↑ 0 B.*合计 0 B/);
+    assert.equal(bars[1].dataset.selected,undefined);
+    bars[1].onmouseleave();
+  }
+  assert.match(readout.textContent,/2026-12-08.*合计 9 B/);
   assert.equal(bars[0].dataset.selected,"true");
   bars[1].onclick();
+  assert.match(readout.textContent,/2026-12-09.*合计 0 B/);
   assert.equal(bars[0].dataset.selected,undefined);
   assert.equal(bars[1].dataset.selected,"true");
   assert.equal(queue[1].path,"/api/servers/1/hourly?date=2026-12-09");
+});
+
+for (const daily of [true,false]) test((daily?"每日":"区间")+"切页等待详情时，旧筛选和旧日期柱不能发起新请求",async()=>{
+  const {run,ctx,queue,get,query} = setup();
+  const bar = {dataset:{i:"0"}}, button = {dataset:{n:"7"}};
+  get("#tabBody").querySelectorAll=()=>[button];
+  ctx.document.querySelectorAll=sel=>sel.endsWith(" rect.hit")?[bar]:[];
+  ctx.setTimeout=fn=>fn();
+  run(daily?'CUR=1; TAB="daily"':'CUR=1; TAB="range"');
+  const pending=run(daily?'tabDaily()':'tabRange({billing:"sum"})');
+  if (!daily) { queue.shift().resolve([]); await nextTurn(); }
+  queue.shift().resolve([{date:"2026-12-09",rx:1,tx:2}]);
+  await pending;
+  await nextTurn();
+  // renderDetail 已切换页面序号，新节点详情还没返回，旧 DOM 仍可点击。
+  run('TAB="cycles"; renderDetail()');
+  assert.equal(queue.shift().path,"/api/servers/1");
+  if (daily) button.onclick();
+  else {
+    query("2026-12-01");
+    const readout=get("#rReadout");
+    readout.textContent="new";
+    bar.onmouseenter();
+    assert.equal(readout.textContent,"new");
+    bar.onmouseleave();
+    assert.equal(readout.textContent,"new");
+  }
+  bar.onclick();
+  assert.equal(bar.dataset.selected,undefined);
+  assert.deepEqual(queue.map(q=>q.path),[]);
+  assert.equal(run("RANGE"),30);
+});
+
+for (const id of ["hourlyCard","rHourly"]) test(id+" 切换日期即显示新加载状态，失败能重试，旧重试不会覆盖新选择",async()=>{
+  const {run,queue,get} = setup();
+  const card = get("#"+id);
+  run("CUR=1");
+  const select = day=>run(`loadHourly("2026-12-${day}","${id}")`);
+  const first = select("08");
+  queue.shift().resolve([{hour:0,rx:1,tx:2}]);
+  await first;
+  const next = select("09");
+  assert.equal(card.style.display,"block");
+  assert.match(card.innerHTML,/2026-12-09/);
+  assert.match(card.innerHTML,/加载中/);
+  assert.doesNotMatch(card.innerHTML,/2026-12-08/);
+  queue.shift().reject(new Error("<offline>"));
+  await next;
+  assert.match(card.innerHTML,/&lt;offline&gt;/);
+  const retry = get("#"+id+"Retry").onclick;
+  retry();
+  const request = queue.shift();
+  assert.equal(request.path,"/api/servers/1/hourly?date=2026-12-09");
+  request.resolve([{hour:0,rx:2,tx:0}]);
+  await nextTurn();
+  assert.match(card.innerHTML,/2026-12-09/);
+  assert.match(card.innerHTML,/<svg/);
+  assert.doesNotMatch(card.innerHTML,/offline/);
+  const latest = select("10");
+  retry();
+  assert.equal(queue.length,1);
+  queue.shift().resolve([{hour:0,rx:0,tx:0}]);
+  await latest;
+  assert.match(card.innerHTML,/2026-12-10/);
 });
 
 test("每日明细应保留最后选中的小时图日期",async()=>{

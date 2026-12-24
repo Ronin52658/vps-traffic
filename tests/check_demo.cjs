@@ -4,11 +4,11 @@ const vm = require("node:vm");
 const {test} = require("node:test");
 const assert = require("node:assert/strict");
 const source = fs.readFileSync("demo/mock.js","utf8");
-function demo() {
+function demo(clock = Date) {
   const window = {fetch(){throw new Error("unexpected network request");}};
   vm.runInNewContext(source, {
     window, document:{addEventListener(){}}, location:{protocol:"file:"},
-    URL, Response, setTimeout:fn=>fn(), crypto:require("node:crypto").webcrypto
+    URL, Response, Date:clock, setTimeout:fn=>fn(), crypto:require("node:crypto").webcrypto
   });
   return async (path,method="GET",body={},status=200) => {
     const r = await window.fetch("/api/"+path,{method,body:JSON.stringify(body)});
@@ -78,6 +78,49 @@ test("演示版列表和详情均按所有周期累计双向流量，重置保�
   assert.equal(reset.cycle.used,0);
   assert.deepEqual(reset.total,total);
 });
+test("演示版全部周期覆盖最初的小时明细，手动重置按秒分摊，同秒重试不新增空账单",async()=>{
+  const api = demo(class extends Date { static now(){ return Date.parse("2026-12-10T10:00:00+08:00"); } });
+  await api("login","POST",{password:"demo"});
+  const nodes = await api("servers"), range = await api("range?days=120");
+  for (const s of nodes) {
+    const row = range.servers.find(r=>r.id===s.id);
+    assert.deepEqual(s.total,{rx:row.rx,tx:row.tx},s.name);
+  }
+  const path = "servers/"+nodes.find(s=>s.reset_type==="manual").id;
+  const [current] = await api(path+"/cycles");
+  const date = new Date((current.start+8*3600)*1000).toISOString().slice(0,10);
+  const hourly = await api(path+"/hourly?date="+date);
+  const days = await api(path+"/daily?start="+date+"&end=2026-12-10");
+  for (const key of ["rx","tx"]) {
+    const sum = rows=>rows.reduce((a,r)=>a+r[key],0);
+    const before = sum(hourly.slice(0,14)) + Math.floor(hourly[14][key]*23/60);
+    assert.equal(current[key],sum(days)-before);
+  }
+  await api(path+"/reset","POST");
+  const once = await api(path+"/cycles");
+  await api(path+"/reset","POST");
+  assert.deepEqual(await api(path+"/cycles"),once);
+});
+
+test("演示版跨月实时增量按前后秒数分别计入日、小时和周期",async()=>{
+  let now = Date.parse("2026-11-30T23:59:57+08:00");
+  const api = demo(class extends Date { static now(){ return now; } });
+  await api("login","POST",{password:"demo"});
+  const before = await api("servers/1");
+  now += 6000;
+  const after = await api("servers/1");
+  const [previous,today] = await api("servers/1/daily?days=2");
+  const [hour] = await api("servers/1/hourly?date=2026-12-01");
+  const [current,closed] = await api("servers/1/cycles");
+  for (const key of ["rx","tx"]) {
+    const delta = after.total[key]-before.total[key], first = Math.floor(delta/2);
+    assert.ok(first>0);
+    assert.equal(previous[key]-before.today[key], first);
+    assert.equal(closed[key]-before.cycle[key], first);
+    for (const r of [today,hour,current,after.today,after.month]) assert.equal(r[key],delta-first);
+  }
+});
+
 test("演示版六小时监控使用与面板一致的分桶", async()=>{
   const api = demo();
   await api("login","POST",{password:"demo"});
