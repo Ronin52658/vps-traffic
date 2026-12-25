@@ -1825,9 +1825,10 @@ METRIC_RANGES = {"1h": 3600, "6h": 6 * 3600, "24h": 86400, "7d": 7 * 86400}
 def metrics_series(conn, sid, rng, now):
     """实时：内存里的原始采样；其他：分钟数据按区间分桶，最多约 240 个点"""
     if rng == "live" or rng not in METRIC_RANGES:
-        pts = list(RECENT.get(sid, []))
+        pts = RECENT.get(sid)
         if pts:
-            return pts
+            # 回拨后只展示可信时间点。全部在未来时也不回退到可能包含这些点的同一分钟聚合。
+            return [p for p in pts if p["ts"] <= now + 1]
         rng = "1h"
     span = METRIC_RANGES[rng]
     start = now - span
@@ -1911,8 +1912,14 @@ def parse_range(qs, now):
     return end_d - timedelta(days=days - 1), end_d
 
 
-def range_totals(conn, start_d, end_d):
-    t0, t1 = local_midnight(start_d), local_midnight(end_d + timedelta(days=1))
+def hourly_bounds(start_d, end_d, now):
+    """自然日区间左闭右开。与首页一致，时钟回拨后先隐藏未来小时桶，保留当前秒。"""
+    stop = local_midnight(end_d + timedelta(days=1))
+    return local_midnight(start_d), min(stop, now + 1) if now is not None else stop
+
+
+def range_totals(conn, start_d, end_d, now=None):
+    t0, t1 = hourly_bounds(start_d, end_d, now)
     try:
         rows = conn.execute("SELECT server_id, COALESCE(SUM(rx),0) rx, COALESCE(SUM(tx),0) tx FROM traffic_hourly "
                             "WHERE ts>=? AND ts<? GROUP BY server_id", (t0, t1)).fetchall()
@@ -1932,10 +1939,10 @@ def range_totals(conn, start_d, end_d):
     return out
 
 
-def daily_stats(conn, sid, start_d, end_d):
+def daily_stats(conn, sid, start_d, end_d, now=None):
     days = (end_d - start_d).days + 1
     rows = conn.execute("SELECT ts, rx, tx FROM traffic_hourly WHERE server_id=? AND ts>=? AND ts<?",
-                        (sid, local_midnight(start_d), local_midnight(end_d + timedelta(days=1)))).fetchall()
+                        (sid, *hourly_bounds(start_d, end_d, now))).fetchall()
     agg = {}
     for r in rows:
         d = datetime.fromtimestamp(r["ts"], TZ).date().isoformat()
@@ -1954,10 +1961,8 @@ def hourly_stats(conn, sid, day_str, now=None):
     d = _parse_day(day_str)
     if now is not None:
         check_hourly_retention(d, now)
-    t0 = local_midnight(d)
-    t1 = local_midnight(d + timedelta(days=1))
     rows = conn.execute("SELECT ts, rx, tx FROM traffic_hourly WHERE server_id=? AND ts>=? AND ts<?",
-                        (sid, t0, t1)).fetchall()
+                        (sid, *hourly_bounds(d, d, now))).fetchall()
     agg = {}
     for r in rows:
         h = datetime.fromtimestamp(r["ts"], TZ).hour
@@ -2595,6 +2600,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
         headers = dict(headers or {})
+        if code == 200 and isinstance(obj, list) and urllib.parse.urlparse(self.path).path == "/api/servers":
+            headers["X-VT-Now"] = str(int(time.time()))
         if getattr(self, "_renew", False) and "Set-Cookie" not in headers:
             headers["Set-Cookie"] = self.session_cookie(getattr(self, "_sid", None))
             self._renew = False
@@ -3003,7 +3010,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/range" and method == "GET":
             start_d, end_d = parse_range(qs, now)
             with txn() as conn:
-                items = range_totals(conn, start_d, end_d)
+                items = range_totals(conn, start_d, end_d, now)
             return self.send_json(200, {"start": start_d.isoformat(), "end": end_d.isoformat(), "servers": items,
                                         "rx": sum(i["rx"] for i in items), "tx": sum(i["tx"] for i in items)})
         if path == "/api/password" and method == "POST":
@@ -3123,7 +3130,7 @@ class Handler(BaseHTTPRequestHandler):
                 after_commit.append(partial(forget_server, sid))
                 return 200, {"ok": True}
             if sub == "daily" and method == "GET":
-                return 200, daily_stats(conn, sid, *parse_range(qs, now))
+                return 200, daily_stats(conn, sid, *parse_range(qs, now), now=now)
             if sub == "latency" and method == "GET":
                 return 200, latency_series(conn, sid, qs, now)
             if sub == "metrics" and method == "GET":

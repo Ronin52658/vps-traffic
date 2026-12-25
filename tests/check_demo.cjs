@@ -121,6 +121,26 @@ test("演示版跨月实时增量按前后秒数分别计入日、小时和周�
   }
 });
 
+test("演示版校时回拨时，首页、日柱、小时图和区间汇总均排除未来小时",async()=>{
+  let now = Date.parse("2026-12-10T10:30:00+08:00");
+  const api = demo(class extends Date { static now(){ return now; } });
+  await api("login","POST",{password:"demo"});
+  const all = (await api("servers/1")).today;
+  now -= 3600000;
+  const hours = await api("servers/1/hourly?date=2026-12-10");
+  const node = (await api("servers"))[0];
+  const [day] = await api("servers/1/daily?days=1");
+  const row = (await api("range?days=1")).servers.find(s=>s.id===1);
+  for (const key of ["rx","tx"]) {
+    assert.equal(hours[10][key],0);
+    const sum = hours.reduce((a,h)=>a+h[key],0);
+    assert.ok(sum>0 && sum<all[key]);
+    for (const r of [day,node.today,row]) assert.equal(r[key],sum);
+  }
+  now += 3600000;
+  assert.deepEqual((await api("servers/1")).today,all);
+});
+
 test("演示版六小时监控使用与面板一致的分桶", async()=>{
   const api = demo();
   await api("login","POST",{password:"demo"});

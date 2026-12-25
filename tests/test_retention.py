@@ -1,5 +1,6 @@
 """区间边界、小时清理与跨夏令时补报，仅操作测试临时库。"""
 from datetime import date, timedelta
+import json
 import sqlite3
 import unittest
 from unittest.mock import patch
@@ -15,6 +16,47 @@ class RetentionTests(unittest.TestCase):
     report = test_panel.PanelTests.report
     batch = test_panel.PanelTests.batch
     summary = test_panel.PanelTests.summary
+
+    def test_clock_rollback_keeps_hourly_daily_and_range_in_sync(self):
+        from test_enroll import Request
+        self.report(T-100, 40, tx=4)
+        self.report(T+100, 100, tx=10, sys={"cpu":10})
+        self.report(T+3700, 500, tx=50, sys={"cpu":20})
+
+        def get(path):
+            response = Request("/api/"+path, method="GET", admin=True)
+            self.assertEqual(response.status, 200, response.data)
+            return json.loads(response.data)
+
+        for now, amount, cpu in [(T+200,100,[10]),(T+3700,600,[10,20])]:
+            with self.subTest(now=now), patch.object(vt, "PUBLIC_HOST", "panel.example"), \
+                    patch.object(vt.time, "time", return_value=now):
+                node = get("servers")[0]
+                days = get("servers/1/daily?days=2")
+                hours = get("servers/1/hourly?date=2026-12-01")
+                span = get("range?days=2")
+                for key, divisor in (("rx",1),("tx",10)):
+                    self.assertEqual(node["today"][key], amount//divisor)
+                    self.assertEqual(node["month"][key], amount//divisor)
+                    self.assertEqual([d[key] for d in days], [40//divisor,amount//divisor])
+                    self.assertEqual(sum(h[key] for h in hours), amount//divisor)
+                    self.assertEqual(span[key], (40+amount)//divisor)
+                    self.assertEqual(node["total"][key], 640//divisor)
+                self.assertEqual([p["cpu"] for p in get("servers/1/metrics?range=live")],cpu)
+
+    def test_live_does_not_fall_back_to_future_minute_data(self):
+        self.report(T+50, 10, sys={"cpu":27})
+        with vt.txn() as db:
+            self.assertEqual(vt.metrics_series(db,1,"live",T+10), [])
+            self.assertEqual(vt.metrics_series(db,1,"live",T+49)[0]["cpu"],27)
+
+    def test_list_returns_panel_time_without_changing_rows(self):
+        from test_enroll import Request
+        with patch.object(vt, "PUBLIC_HOST", "panel.example"), patch.object(vt.time, "time", return_value=T):
+            response = Request("/api/servers", method="GET", admin=True)
+            self.assertEqual(response.status,200)
+            self.assertEqual(response.response.get("X-VT-Now"), str(T))
+            self.assertIsInstance(json.loads(response.data),list)
 
     def test_empty_dates_do_not_select_a_default_period(self):
         from test_enroll import Request

@@ -222,11 +222,11 @@
     for (const cycle of s.cycles) { total.rx += cycle.rx; total.tx += cycle.tx; }
     let rx = 0, tx = 0;
     const m0 = t0 - (ld(now).d - 1) * D, month = {rx:0,tx:0};
-    for (const [ts, v] of s.hourly) if (ts >= m0) {
+    for (const [ts, v] of s.hourly) if (ts >= m0 && ts <= now) {
       month.rx += v[0]; month.tx += v[1];
       if (ts >= t0) { rx += v[0]; tx += v[1]; }
     }
-    const online = s.last_seen > 0 && now - s.last_seen <= offlineAfter();
+    const online = s.last_seen > 0 && s.last_seen <= now + 1 && now - s.last_seen <= offlineAfter();
     return {
       id: s.id, name: s.name, note: s.note, quota_gb: s.quota_gb, billing: s.billing, reset_type: s.reset_type,
       reset_day: s.reset_day, interval_days: s.interval_days, anchor: s.anchor, online, last_seen: s.last_seen,
@@ -280,7 +280,7 @@ const keepLogin = on => { try { on ? localStorage.setItem(LS_KEY, String(Date.no
     {id: 2, name: "8.8.8.8", kind: "icmp", host: "8.8.8.8", port: 0, interval: 60, base: 2, servers:[1,4]},
     {id: 3, name: "HK-IX", kind: "tcp", host: "hkix.example.com", port: 443, interval: 60, base: 32, servers:[1,5]},
   ];
-  const R = (status, obj) => new Response(JSON.stringify(obj), {status, headers: {"Content-Type": "application/json"}});
+  const R = (status, obj, headers = {}) => new Response(JSON.stringify(obj), {status, headers: {"Content-Type": "application/json", ...headers}});
 
   function setGroups(sid, groups) {
     if (!Array.isArray(groups)) return;
@@ -302,7 +302,7 @@ const keepLogin = on => { try { on ? localStorage.setItem(LS_KEY, String(Date.no
     tick();
     if (path === "/api/range") {
       const [start, days] = parseRange(qs, now), end = start + days * D;
-      const servers = S.map(s => { let rx = 0, tx = 0; for (const [ts, v] of s.hourly) if (ts >= start && ts < end) { rx += v[0]; tx += v[1]; }
+      const servers = S.map(s => { let rx = 0, tx = 0; for (const [ts, v] of s.hourly) if (ts >= start && ts < end && ts <= now) { rx += v[0]; tx += v[1]; }
         return {id: s.id, name: s.name, billing: s.billing, rx, tx, used: billed(rx, tx, s.billing)}; });
       return R(200, {start: iso(start), end: iso(end - D), servers, rx: servers.reduce((a, x) => a + x.rx, 0), tx: servers.reduce((a, x) => a + x.tx, 0)});
     }
@@ -368,7 +368,7 @@ const keepLogin = on => { try { on ? localStorage.setItem(LS_KEY, String(Date.no
       if (method === "GET") return R(200, S.map(s => {
         const row = summary(s, now);
         return {...row, ...cardMetrics(s, now, row.online)};
-      }));
+      }), {"X-VT-Now":String(now)});
       const f = clean(body);
       const s = {id: nextId++, note: "", ...f, anchor: f.anchor || iso(now), token: tok(), hourly: new Map(), cycles: [], created_at: now, last_seen: 0, rate_rx: 0, rate_tx: 0, avg: 0, rxShare: 0.5, fresh: true};
       curCycle(s, now); S.push(s);
@@ -429,7 +429,7 @@ const keepLogin = on => { try { on ? localStorage.setItem(LS_KEY, String(Date.no
       const [start, days] = parseRange(qs, now), out = [];
       for (let i = 0; i < days; i++) {
         const a = start + i * D; let rx = 0, tx = 0;
-        for (let h = 0; h < 24; h++) { const v = s.hourly.get(a + h * H); if (v) { rx += v[0]; tx += v[1]; } }
+        for (let h = 0; h < 24 && a + h * H <= now; h++) { const v = s.hourly.get(a + h * H); if (v) { rx += v[0]; tx += v[1]; } }
         out.push({date: iso(a), rx, tx});
       }
       return R(200, out);
@@ -452,7 +452,10 @@ const keepLogin = on => { try { on ? localStorage.setItem(LS_KEY, String(Date.no
     }
     if (sub === "hourly") {
       const a = detailDay(qs.get("date") ?? iso(now), now);
-      return R(200, Array.from({length: 24}, (_, h) => { const v = s.hourly.get(a + h * H) || [0, 0]; return {hour: h, rx: v[0], tx: v[1]}; }));
+      return R(200, Array.from({length: 24}, (_, h) => {
+        const ts = a + h * H, v = (ts <= now && s.hourly.get(ts)) || [0, 0];
+        return {hour: h, rx: v[0], tx: v[1]};
+      }));
     }
     if (sub === "cycles") {
       curCycle(s, now);

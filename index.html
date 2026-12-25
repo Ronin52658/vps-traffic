@@ -415,7 +415,7 @@ svg.line{width:100%;height:auto;display:block;touch-action:pan-y}
 /* 窄屏的完整上下行读数可能换行，预留两行避免鼠标进入后柱子跳出指针范围。 */
 @media(max-width:460px){#readout,#rReadout{min-height:3.1em}}
 .chart-well{padding:10px 8px 4px}
-.hourly-placeholder{aspect-ratio:600/220;display:grid;place-items:center;overflow-wrap:anywhere}
+.chart-placeholder{aspect-ratio:600/220;display:grid;place-items:center;overflow-wrap:anywhere}
 svg.chart{width:100%;height:auto;display:block}
 svg.chart rect.hit{fill:transparent;cursor:pointer}
 svg.chart rect.hit:hover{fill:color-mix(in srgb,var(--muted) 18%,transparent)}
@@ -1256,6 +1256,15 @@ function validReply(path, data, write) {
   if (!write) {
     if (path === "/api/meta") return interval(data.interval) && interval(data.idle_interval);
     if (path === "/api/servers" || path === "/api/groups") return Array.isArray(data);
+    const bytes = n => Number.isInteger(n) && n >= 0;
+    if (/^\/api\/servers\/\d+\/cycles$/.test(path)) {
+      const timestamp = n => Number.isSafeInteger(n) && n > 0 && Number.isFinite(new Date(n * 1000).getTime());
+      // 手动周期可没有结束时间，同秒重置也可能产生有流量的零时长历史周期。
+      return Array.isArray(data) && data.filter(c => c?.closed === false).length === 1 &&
+        data.every(c => c && typeof c.closed === "boolean" && timestamp(c.start) &&
+          (c.end === null ? !c.closed : timestamp(c.end) && (c.closed ? c.end >= c.start : c.end > c.start)) &&
+          [c.rx, c.tx, c.used].every(bytes) && Object.keys(BILLING).includes(c.billing));
+    }
     const traffic = path.match(/^\/api\/servers\/\d+\/(daily|hourly)(?:\?|$)/);
     if (traffic) {
       const hourly = traffic[1] === "hourly";
@@ -1266,7 +1275,6 @@ function validReply(path, data, write) {
           if (data[0]?.date !== qs.get("start") || data[data.length-1]?.date !== qs.get("end")) return false;
         } else if (data.length !== Math.max(1, Math.min(400, Number(qs.get("days") ?? 30)))) return false;
       }
-      const bytes = n => Number.isInteger(n) && n >= 0;
       return data.every((d, i) => {
         if (!d || !bytes(d.rx) || !bytes(d.tx)) return false;
         if (hourly) return d.hour === i;
@@ -1304,6 +1312,7 @@ async function readReply(r, path, write) {
 }
 async function api(path, opt = {}) {
   const write = !!opt.method && opt.method !== "GET";
+  const clockRequest = !write && (path === "/api/meta" || path === "/api/servers") ? ++clockSeq : 0;
   if (write && restoring) throw new Error("正在还原备份，请稍后再操作。");
   if (write) ++pendingWrites;
   // 凭据请求超时后必须解除表单锁。超时不代表写入失败，不自动重发。
@@ -1313,7 +1322,11 @@ async function api(path, opt = {}) {
   const timeout = controller && setTimeout(() => controller.abort(), 20000);
   try {
     const r = await fetch(path, {credentials:"same-origin", headers:requestHeaders(write), signal:controller?.signal, ...opt});
-    return await readReply(r, path, write);
+    const data = await readReply(r, path, write);
+    if (clockRequest && clockRequest === clockSeq) {
+      syncPanelClock(path === "/api/meta" ? data.now : Number(r.headers?.get?.("X-VT-Now")));
+    }
+    return data;
   } catch (err) {
     if (credential && controller?.signal.aborted) throw new Error("请求超时，无法确认操作结果");
     throw err;
@@ -1348,15 +1361,30 @@ function ruleText(s) {
 }
 
 /* ---------- 日期工具（YYYY-MM-DD，按面板时区） ---------- */
-const todayIso = () => fd(Date.now() / 1000);
+// 以面板时间确定自然日。两次轮询间使用单调时钟，避免本机校时改变查询日期。
+let clockSeq = 0, panelClock = null;
+const elapsedMs = () => globalThis.performance?.now() ?? Date.now();
+const panelNow = () => panelClock ? panelClock.seconds + (elapsedMs() - panelClock.at) / 1000 : Date.now() / 1000;
+const todayIso = () => fd(panelNow());
+function syncPanelClock(seconds) {
+  if (!Number.isSafeInteger(seconds) || seconds <= 0 || !Number.isFinite(new Date(seconds * 1000).getTime())) return;
+  panelClock = {seconds, at:elapsedMs()};
+  // 跨天后已打开的日期框也能选今天，不覆盖正在编辑的日期。
+  const start = $("#rStart"), end = $("#rEnd");
+  if (start && end) {
+    const today = todayIso();
+    if (start.max !== today) start.max = today;
+    if (end.max !== today) end.max = today;
+  }
+}
 function addDays(iso, n) { const d = new Date(iso + "T00:00:00Z"); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); }
 function daysBetween(a, b) { return Math.round((Date.parse(b + "T00:00:00Z") - Date.parse(a + "T00:00:00Z")) / 86400000) + 1; }
 function monthRange(offset) {
-  const [y, m] = todayIso().split("-").map(Number);
+  const today = todayIso(), [y, m] = today.split("-").map(Number);
   const s = new Date(Date.UTC(y, m - 1 + offset, 1)), e = new Date(Date.UTC(y, m + offset, 0));
-  return {start: s.toISOString().slice(0, 10), end: offset === 0 ? todayIso() : e.toISOString().slice(0, 10)};
+  return {start: s.toISOString().slice(0, 10), end: offset === 0 ? today : e.toISOString().slice(0, 10)};
 }
-const lastDays = n => ({start: addDays(todayIso(), -(n - 1)), end: todayIso()});
+const lastDays = (n, end = todayIso()) => ({start: addDays(end, -(n - 1)), end});
 // 周期按本地日历重置。夏令时切换日可能有 23 或 25 小时。
 const resetDaysLeft = (end, now) => end ? Math.max(0, daysBetween(fd(now), fd(end)) - 1) : null;
 // 日期框只决定图表展示的自然日，手动重置可在日内发生。
@@ -1372,7 +1400,7 @@ const rangeLabel = r => `${r.start} 至 ${r.end}（${daysBetween(r.start, r.end)
 /* ---------- 用量表 ---------- */
 function meter(s) {
   const c = s.cycle, quota = s.quota_gb * GiB;
-  const now = Date.now() / 1000;
+  const now = panelNow();
   let timePct = null;
   if (c.end) timePct = Math.min(100, Math.max(0, (now - c.start) / (c.end - c.start) * 100));
   let parts;
@@ -1420,7 +1448,7 @@ const shortOs = os => (os || "").replace("GNU/Linux ", "").replace(/ \(.*\)$/, "
 const mini = (p, cls) => `<div class="mini"><span class="${cls}" style="width:${clamp(p)}%"></span></div>`;
 
 function cycleInfo(s) {
-  const c = s.cycle, quota = s.quota_gb * GiB, now = Date.now() / 1000;
+  const c = s.cycle, quota = s.quota_gb * GiB, now = panelNow();
   const pct = quota > 0 ? c.used / quota * 100 : null;
   const timePct = c.end ? clamp((now - c.start) / (c.end - c.start) * 100) : null;
   const hot = pct !== null && timePct !== null && pct > timePct + 10 && pct > 20;
@@ -2383,7 +2411,7 @@ async function refresh(quiet) {
     const paint = () => {
       const sync = $("#sync");
       sync.classList.remove("failed");
-      sync.innerHTML = `<i class="led on"></i>更新于 ${new Date().toLocaleTimeString("zh-CN",{timeZone:META.tz || undefined,hour12:false})}`;
+      sync.innerHTML = `<i class="led on"></i>更新于 ${new Date(panelNow() * 1000).toLocaleTimeString("zh-CN",{timeZone:META.tz || undefined,hour12:false})}`;
       renderList(true);
     };
     if (quiet) keepVisibleServer(paint);
@@ -2761,34 +2789,57 @@ function lineChart(pts, series, fmt, opt, rng) {
     <text class="tip" x="${L}" y="16" font-size="14" fill="var(--ink)"></text></svg>`;
 }
 
+function chartPlaceholder(content) {
+  return `<div class="well chart-well"><div class="chart-placeholder" role="status">${content}</div></div>`;
+}
+
+function dailyTrafficChart(data, readoutId, hourlyId) {
+  const hint = "悬停查看每日流量，点击查看每小时流量";
+  const showDay = d => {
+    $("#" + readoutId).textContent = d ? `${d.date}　↓ ${fb(d.rx)}　↑ ${fb(d.tx)}　合计 ${fb(d.rx + d.tx)}` : hint;
+  };
+  return `<div class="readout num" id="${readoutId}">${hint}</div>
+    ${barChart(data, d => d.date.slice(5), d => {
+      showDay(d);
+      loadHourly(d.date, hourlyId);
+    }, {onPreview:showDay})}`;
+}
+
 let dailySeq = 0;
-async function tabDaily() {
+async function tabDaily(days = RANGE) {
   const seq = detailSeq, request = ++dailySeq;
   const current = () => seq === detailSeq && request === dailySeq;
-  let data;
-  try { data = await api(`/api/servers/${CUR}/daily?days=${RANGE}`); }
-  catch (e) { if (current()) toast(e.message); return; }
-  if (!current()) return;
+  // 切换时立即作废上一张图的小时请求，查询成功后才记住所选天数。
   resetHourly("hourlyCard");
-  const sum = data.reduce((a, d) => [a[0] + d.rx, a[1] + d.tx], [0, 0]);
-  $("#tabBody").innerHTML = `
-    <div class="card">
-      <div class="chart-head">
-        <span class="num" style="font-size:13px">近 ${RANGE} 天 ↓ ${fb(sum[0])}　↑ ${fb(sum[1])}</span>
-        <div class="seg" style="flex:0 0 auto">${[7, 30, 90].map(n => `<button data-n="${n}" class="${RANGE === n ? "on" : ""}">${n} 天</button>`).join("")}</div>
+  const body = $("#tabBody");
+  const draw = (content, totals = "") => {
+    body.innerHTML = `
+      <div class="card">
+        <div class="chart-head">
+          <span class="num" style="font-size:13px;min-width:min(100%,220px)">近 ${days} 天 ${totals}</span>
+          <div class="seg" style="flex:0 0 auto">${[7, 30, 90].map(n => `<button data-n="${n}" class="${days === n ? "on" : ""}">${n} 天</button>`).join("")}</div>
+        </div>
+        ${content}
       </div>
-      <div class="readout num" id="readout">点击日期柱查看当天每小时流量</div>
-      ${barChart(data, d => d.date.slice(5), d => {
-        $("#readout").textContent = `${d.date}　↓ ${fb(d.rx)}　↑ ${fb(d.tx)}　合计 ${fb(d.rx + d.tx)}`;
-        loadHourly(d.date);
-      })}
-    </div>
-    <div class="card" id="hourlyCard" style="margin-top:18px;display:none"></div>`;
-  $("#tabBody").querySelectorAll(".chart-head .seg button").forEach(b => b.onclick = () => {
-    if (seq !== detailSeq) return;
-    RANGE = +b.dataset.n;
-    tabDaily();
-  });
+      <div class="card" id="hourlyCard" style="margin-top:18px;display:none"></div>`;
+    body.querySelectorAll(".chart-head .seg button").forEach(b => b.onclick = () => {
+      if (current()) return tabDaily(+b.dataset.n);
+    });
+  };
+  const status = message => `<div class="readout" id="readout"></div>${chartPlaceholder(message)}`;
+  draw(status("加载中…"));
+  let data;
+  try { data = await api(`/api/servers/${CUR}/daily?days=${days}`); }
+  catch (e) {
+    if (!current()) return;
+    draw(status(`<div>${esc(e.message)} <button class="btn" id="retryDaily">重试</button></div>`));
+    $("#retryDaily").onclick = () => { if (current()) return tabDaily(days); };
+    return;
+  }
+  if (!current()) return;
+  RANGE = days;
+  const sum = data.reduce((a, d) => [a[0] + d.rx, a[1] + d.tx], [0, 0]);
+  draw(dailyTrafficChart(data, "readout", "hourlyCard"), `↓ ${fb(sum[0])}　↑ ${fb(sum[1])}`);
 }
 
 let hourlySeq = 0;
@@ -2803,8 +2854,7 @@ async function loadHourly(day, cardId = "hourlyCard") {
   const current = () => seq === detailSeq && request === hourlySeq;
   const title = `<h3>${esc(day)} 每小时</h3>`;
   // 切换日期时保持小时图高度，避免滚动到底的面板跳回上方。
-  const placeholder = content => `${title}<div class="readout"></div>
-    <div class="well chart-well"><div class="hourly-placeholder" role="status">${content}</div></div>`;
+  const placeholder = content => `${title}<div class="readout"></div>${chartPlaceholder(content)}`;
   card.style.display = "block";
   card.innerHTML = placeholder("加载中…");
   let data;
@@ -2912,21 +2962,13 @@ async function tabRange(s) {
     const billing = c?.billing ?? s.billing;
     const used = c?.used ?? (billing === "out" ? tx : billing === "in" ? rx : billing === "max" ? Math.max(rx, tx) : rx + tx);
     const title = c ? `${c.closed ? "上个周期" : "本周期"} · ${fd(c.start, true)} 至 ${c.closed ? fd(c.end, true) : "当前"}` : rangeLabel(r);
-    const hint = "悬停查看每日流量，点击查看每小时流量";
-    const showDay = d => {
-      $("#rReadout").textContent = d ? `${d.date}　↓ ${fb(d.rx)}　↑ ${fb(d.tx)}　合计 ${fb(d.rx + d.tx)}` : hint;
-    };
     $("#rangeResult").innerHTML = `
       <div class="card" style="margin-top:18px">
         <h3 class="num">${title}</h3>
         ${statWells([["下行", fb(rx), "rx"], ["上行", fb(tx), "tx"], ["合计", fb(rx + tx)], [`${c ? "计费用量" : "预估计费"}（${BILLING[billing]}）`, fb(used)]])}
         ${c ? `<p class="hint">下图按自然日统计 · ${rangeLabel(r)}。同一天内重置时，图中含相邻周期的流量。</p>` : ""}
         ${r.clipped ? '<p class="hint">图表仅显示最近 400 天内的明细，账单包含完整周期。</p>' : ""}
-        <div class="readout num" id="rReadout">${hint}</div>
-        ${barChart(data, d => d.date.slice(5), d => {
-          showDay(d);
-          loadHourly(d.date, "rHourly");
-        }, {onPreview:showDay})}
+        ${dailyTrafficChart(data, "rReadout", "rHourly")}
       </div>`;
   });
 }
@@ -3517,7 +3559,7 @@ function fromLocalInput(v) {
 }
 
 async function tabLatency() {
-  const now = Math.floor(Date.now() / 1000);
+  const now = Math.floor(panelNow());
   LAT.start = LAT.start || now - 86400; LAT.end = LAT.end || now;
   $("#tabBody").innerHTML = `
     <div class="lat-bar">
